@@ -20,6 +20,7 @@ extern uint32_t rec_image_base, rec_image_words;
 
 // Physical range covered by the image; any store into it bumps rec_code_gen.
 extern uint32_t rec_code_lo, rec_code_size, rec_code_gen;
+void rec_code_written(uint32_t pa, int size);     // after such a store
 extern bool     rec_enabled;
 
 // Linked-in code (build/rec/rec_tab.c, or src/rec_none.c which returns NULL).

@@ -17,6 +17,8 @@ static rec_host_t host;
 
 static uint32_t *func_ok_gen;   // rec_code_gen at which each function last matched RAM
 static uint32_t *func_bad_gen;  // ... or last failed to match
+static bool     *func_mapped;   // its entries are in rec_map
+static uint8_t   written_when, written;     // stores into the image in the current 10 ms (its low bits)
 
 const rec_host_t *rec_host_info(void)
 {
@@ -43,10 +45,11 @@ static bool use(const rec_module_t *m)
     rec_image_words = m->image_words;
     rec_code_lo = rec_image_base & 0x1fffffffu;
     rec_code_size = rec_image_words * 4;
-    free(rec_map); free(func_ok_gen); free(func_bad_gen);
+    free(rec_map); free(func_ok_gen); free(func_bad_gen); free(func_mapped);
     rec_map = calloc(rec_image_words, sizeof *rec_map);
     func_ok_gen = calloc(m->nfuncs, sizeof *func_ok_gen);
     func_bad_gen = calloc(m->nfuncs, sizeof *func_bad_gen);
+    func_mapped = calloc(m->nfuncs, sizeof *func_mapped);
     rec_map_gen = 0;
     rec_enabled = true;
     fprintf(stderr, "rec: %u functions, %u entry points, %u KB of code\n",
@@ -82,6 +85,7 @@ void rec_reset(void)
 {
     rec_code_gen = 1;
     last_rebuild = 0;
+    written_when = written = 0;
     rec_forget();
 }
 
@@ -94,13 +98,46 @@ void rec_forget(void)
     rec_map_gen = 0;           // generations start at 1, so this never matches
 }
 
-static void rebuild(void)
+// rec_map from func_mapped. Functions can share words and entries: the last one counts.
+static void fill_map(void)
 {
     memset(rec_map, 0, rec_image_words * sizeof *rec_map);
     for (uint32_t i = 0; i < rec_mod->nlabels; i++) {
         const rec_label_t *l = &rec_mod->labels[i];
-        if (func_matches(l->fn)) rec_map[(l->pc - rec_image_base) >> 2] = rec_mod->funcs[l->fn].fn;
+        if (func_mapped[l->fn]) rec_map[(l->pc - rec_image_base) >> 2] = rec_mod->funcs[l->fn].fn;
     }
+}
+
+static void rebuild(void)
+{
+    for (uint32_t f = 0; f < rec_mod->nfuncs; f++) func_mapped[f] = func_matches(f);
+    fill_map();
+    rec_map_gen = rec_code_gen;
+}
+
+// A store into the image. Both games keep variables between their functions, and
+// Killer Instinct counts in two of them every frame on some stages, so while the
+// map is valid only what was written to is looked at again: the map stays what
+// rebuild() would make of RAM. Many stores in a short time are code being loaded.
+void rec_code_written(uint32_t pa, int size)
+{
+    bool valid = rec_enabled && rec_map_gen == rec_code_gen;
+    rec_code_gen++;
+    if (!valid) return;
+    uint8_t now = (uint8_t)(cpu.cycles / 1000000);
+    if (now != written_when) { written_when = now; written = 0; }
+    if (written >= 32) return;
+    written++;
+    uint32_t a = pa - rec_code_lo + rec_image_base;
+    bool changed = false;
+    for (uint32_t f = 0; f < rec_mod->nfuncs; f++) {
+        const rec_func_t *fn = &rec_mod->funcs[f];
+        if (a >= fn->hi || a + (uint32_t)size <= fn->lo) continue;
+        bool ok = func_matches(f);
+        changed |= ok != func_mapped[f];
+        func_mapped[f] = ok;
+    }
+    if (changed) fill_map();
     rec_map_gen = rec_code_gen;
 }
 
@@ -120,18 +157,20 @@ rec_fn_t rec_lookup_slow(uint32_t pc)
 // restored first, so rebuilding from it reproduces the saved map exactly.
 size_t rec_state(uint8_t *buf, bool load)
 {
-    struct { uint32_t gen; bool map_valid; uint64_t last; } s;
+    struct { uint32_t gen; bool map_valid; uint8_t when, written; uint64_t last; } s;
     memset(&s, 0, sizeof s);     // padding too: states and netplay hashes compare bytes
     if (buf && load) {
         memcpy(&s, buf, sizeof s);
         if (rec_enabled) {
             rec_code_gen = s.gen;
             last_rebuild = s.last;
+            written_when = s.when; written = s.written;
             if (s.map_valid) { if (rec_map_gen != rec_code_gen) rebuild(); }
             else rec_map_gen = rec_code_gen - 1;
         }
     } else if (buf) {
         s.gen = rec_code_gen; s.map_valid = rec_map_gen == rec_code_gen; s.last = last_rebuild;
+        if (written_when == (uint8_t)(cpu.cycles / 1000000)) { s.when = written_when; s.written = written; }     // else both start again
         memcpy(buf, &s, sizeof s);
     }
     return sizeof s;

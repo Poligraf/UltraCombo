@@ -325,8 +325,9 @@ static void cover_note_smc(uint32_t pa)
         if (p) {                                                            \
             if (pa >= 0x1fc00000u) return; /* ROM */                        \
             if (cover && cover_hit(pa)) cover_note_smc(pa);                 \
-            if (pa - rec_code_lo < rec_code_size) rec_code_gen++;           \
-            memcpy(p, &v, size); ram_touch(p); return;                      \
+            memcpy(p, &v, size); ram_touch(p);                              \
+            if (pa - rec_code_lo < rec_code_size) rec_code_written(pa, size); \
+            return;                                                         \
         }                                                                   \
         if (size == 8) {                                                    \
             io_write(pa, (uint32_t)v, 4); io_write(pa + 4, (uint32_t)((uint64_t)v >> 32), 4); \
