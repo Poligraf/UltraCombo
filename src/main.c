@@ -11,6 +11,7 @@
 #include "netplay.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -916,6 +917,8 @@ int main(int argc, char **argv)
         FILE *wav = getenv("KI2_WAV") ? fopen(getenv("KI2_WAV"), "wb") : NULL;
         uint32_t wav_samples = 0;
         if (wav) fseek(wav, 44, SEEK_SET);
+        if (getenv("KI2_SOUND_THREAD")) sound_use_thread(atoi(getenv("KI2_SOUND_THREAD")));
+        bool checkpoints = !getenv("KI2_NOCHECKPOINT");      // speed tests: as without rewind, run-ahead and netplay
         for (int f = (int)machine_frame() + 1; f <= headless; f++) {
             if (trace_from && f == trace_from) cpu_trace = true;
             apply_script(f);
@@ -923,7 +926,7 @@ int main(int argc, char **argv)
             if (getenv("KI2_TRAINING") && f >= atoi(getenv("KI2_TRAINING"))) { cfg.training = true; training_apply(true); }   // testing: from frame N
             uint64_t t0 = SDL_GetPerformanceCounter();
             run_frame();
-            state_checkpoint();
+            if (checkpoints) state_checkpoint();
             if (runahead) {
                 for (int k = 0; k < runahead; k++) run_frame();
                 state_rollback();
@@ -952,8 +955,8 @@ int main(int argc, char **argv)
                     static uint64_t last_cyc, last_int, last_skip;
                     fprintf(stderr, "executed %.2fM a frame; ", ((cpu.cycles - last_cyc) - (cpu_skipped - last_skip)) / 60e6);
                     last_skip = cpu_skipped;
-                    fprintf(stderr, "sound %.2f ms, %.1f syncs; ", sound_ms / 60, sound_catch_ups / 60.0);
-                    sound_ms = 0; sound_catch_ups = 0; sound_timing = true;
+                    fprintf(stderr, "sound %.2f ms, %.2f waits; ", atomic_exchange(&sound_us, 0) / 60e3, sound_waits / 60.0);
+                    sound_waits = 0; sound_timing = true;
                     fprintf(stderr, "frames %d-%d: %.1f ms/frame (%.0f%% speed) worst %.1f ms, %.0f%% interpreted, code gen %u\n", f - 59, f, acc_ms / 60, 100.0 * (1000.0 / FRAME_HZ) / (acc_ms / 60), max_ms,
                             100.0 * (cpu_interp_count - last_int) / (double)(cpu.cycles - last_cyc + 1), rec_code_gen);
                     last_cyc = cpu.cycles; last_int = cpu_interp_count;
@@ -972,6 +975,7 @@ int main(int argc, char **argv)
                 }
             }
             if (wav) {
+                if (f == headless) sound_sync();
                 int16_t buf[4096]; int n;
                 while ((n = sound_fetch(buf, 4096)) > 0) { fwrite(buf, 2, (size_t)n, wav); wav_samples += (uint32_t)n; }
             }

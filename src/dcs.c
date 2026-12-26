@@ -4,9 +4,12 @@
 #include "sound.h"
 #include "game.h"
 #include <stdio.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define ROM_WORDS   0x800000u          // 16 MB 16-bit region, EPROMs on the low byte
 #define BANK_WORDS  0x1000u
@@ -24,39 +27,184 @@ static struct {                        // board state (saved in save states)
     double   rate;
 } d;
 
-// The DSP's time slices, run later in one go. The machine gives it a few
-// cycles every 256 CPU cycles; running thousands of those back to back
-// instead keeps its code and state in the caches (about 4% faster overall).
-// Nothing sees the board in between except through the functions below, and
-// each of them first runs what is queued, with the same slices in the same
-// order: the result is exactly as if every slice had run on time.
+static void board_reset(void);
+
+// What happens to the board, in order: time slices, commands from the game
+// and its reset line. The machine gives the DSP a few cycles every 256 CPU
+// cycles; running thousands of those back to back instead keeps its code and
+// state in the caches (about 4% faster overall). Nothing sees the board in
+// between except through the functions below, and each of them first runs what
+// is queued, with the same slices in the same order: the result is exactly as
+// if every slice had run on time.
+//
+// With the sound thread (sound_use_thread) the queue is run by another core
+// while the game goes on. The game sees one thing of the board: whether its
+// last command has been read (sound_input_empty). The board is never ahead of
+// the game, so once a command is seen read, it stays read; only while it is
+// not does the game wait for the board to catch up. The result is the same.
+enum { EV_RUN, EV_DATA, EV_RESET };
+#define EVENT(t, v) ((uint32_t)(t) << 24 | (uint32_t)(v))
+#define QUEUE 16384u                   // a frame is about 6600 slices of ~26 cycles
+#define BATCH 512u                     // events handed over at a time
+static uint32_t queue[QUEUE];
+static unsigned added;                 // events the game's side has written
+static _Atomic unsigned given;         // ... and handed over
+static _Atomic unsigned done;          // events the board has been through
+static _Atomic bool command_read = true;   // the board has read the last command (or was reset)
+
 static struct {
-    uint16_t cycles[16384];             // a slice is ~26 cycles
-    unsigned n;
-} queued;
+    bool on;
+    pthread_t id;
+    pthread_mutex_t lock;
+    pthread_cond_t work, caught_up;
+    _Atomic bool sleeping, waited_for, quit;
+} th = { .lock = PTHREAD_MUTEX_INITIALIZER, .work = PTHREAD_COND_INITIALIZER, .caught_up = PTHREAD_COND_INITIALIZER };
 
-bool sound_timing;                     // KI2_SPEED: time spent in the sound board
-double sound_ms;
-unsigned sound_catch_ups;
+_Atomic bool sound_timing;                     // KI2_SPEED: time spent in the sound board
+_Atomic uint32_t sound_us;
+unsigned sound_waits;                  // times the game's side had to wait for the board
 
-static void catch_up(void)
+static void run_event(uint32_t e)
 {
-    if (!queued.n) return;
-    struct timespec t0, t1;
-    if (sound_timing) clock_gettime(CLOCK_MONOTONIC, &t0);
-    for (unsigned i = 0; i < queued.n; i++)
-        if (!d.held) adsp_run(queued.cycles[i]);
-    queued.n = 0;
-    sound_catch_ups++;
-    if (sound_timing) {
-        clock_gettime(CLOCK_MONOTONIC, &t1);
-        sound_ms += (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    uint32_t v = e & 0xffffffu;
+    switch (e >> 24) {
+    case EV_RUN: if (!d.held) adsp_run((int)v); break;
+    case EV_DATA:
+        d.input_data = (uint16_t)v;
+        d.input_full = true;
+        adsp_set_irq(ADSP_IRQ2, true);
+        break;
+    case EV_RESET:
+        if (!v) { d.held = true; board_reset(); }
+        else d.held = false;
+        break;
     }
 }
 
+static uint64_t now_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
+// Run queued events from `done` up to `to`.
+static void run_events(unsigned to)
+{
+    uint64_t t0 = sound_timing ? now_us() : 0;
+#ifdef UC_TEST_SLOW_SOUND
+    if (th.on) usleep(UC_TEST_SLOW_SOUND);      // tests only: a board that lags behind
+#endif
+    unsigned k = atomic_load_explicit(&done, memory_order_relaxed);
+    for (; k != to; k++) {
+        uint32_t e = queue[k % QUEUE];
+        run_event(e);
+        if (e >> 24 != EV_RUN) atomic_store_explicit(&done, k + 1, memory_order_release);
+    }
+    atomic_store(&done, k);
+    if (sound_timing) atomic_fetch_add(&sound_us, (uint32_t)(now_us() - t0));
+}
+
+static void *sound_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        unsigned at = atomic_load(&done), to = atomic_load(&given);
+        if (at != to) {
+            run_events(to - at > 128 ? at + 128 : to);      // short steps: the game may be waiting
+            if (atomic_load(&th.waited_for)) {
+                pthread_mutex_lock(&th.lock);
+                pthread_cond_signal(&th.caught_up);
+                pthread_mutex_unlock(&th.lock);
+            }
+            continue;
+        }
+        pthread_mutex_lock(&th.lock);
+        atomic_store(&th.sleeping, true);
+        while (atomic_load(&given) == atomic_load(&done) && !atomic_load(&th.quit)) pthread_cond_wait(&th.work, &th.lock);
+        atomic_store(&th.sleeping, false);
+        pthread_mutex_unlock(&th.lock);
+        if (atomic_load(&th.quit) && atomic_load(&given) == atomic_load(&done)) return NULL;
+    }
+}
+
+// Hand over what has been written.
+static void give(void)
+{
+    if (!th.on || atomic_load_explicit(&given, memory_order_relaxed) == added) return;
+    atomic_store(&given, added);
+    if (atomic_load(&th.sleeping)) {
+        pthread_mutex_lock(&th.lock);
+        pthread_cond_signal(&th.work);
+        pthread_mutex_unlock(&th.lock);
+    }
+}
+
+// Wait until the board has been through event `to` - 1 (all of them: `added`),
+// or, with `reading`, has read the last command.
+static void wait_for(unsigned to, bool reading)
+{
+#define ENOUGH() ((int)(atomic_load(&done) - to) >= 0 || (reading && atomic_load(&command_read)))
+    give();
+    if (ENOUGH()) return;
+    sound_waits++;
+    pthread_mutex_lock(&th.lock);
+    atomic_store(&th.waited_for, true);
+    while (!ENOUGH()) pthread_cond_wait(&th.caught_up, &th.lock);
+    atomic_store(&th.waited_for, false);
+    pthread_mutex_unlock(&th.lock);
+#undef ENOUGH
+}
+
+static void catch_up(void)
+{
+    if (th.on) { wait_for(added, false); return; }
+    atomic_store_explicit(&given, added, memory_order_relaxed);
+    run_events(added);
+}
+
+static void put(uint32_t e)
+{
+    if (added - atomic_load_explicit(&done, memory_order_acquire) >= QUEUE) {
+        if (th.on) wait_for(added - QUEUE / 2, false);
+        else catch_up();
+    }
+    queue[added++ % QUEUE] = e;
+    if (th.on && added - atomic_load_explicit(&given, memory_order_relaxed) >= BATCH) give();
+}
+
+// Run the board on a thread of its own, or stop doing so. False: no thread.
+bool sound_use_thread(bool on)
+{
+    if (on == th.on) return true;
+    if (on) {
+        catch_up();
+        atomic_store(&th.quit, false);
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, 1 << 20);
+        int e = pthread_create(&th.id, &a, sound_main, NULL);
+        pthread_attr_destroy(&a);
+        if (e) { fprintf(stderr, "dcs: no sound thread (%s)\n", strerror(e)); return false; }
+        return th.on = true;
+    }
+    catch_up();
+    pthread_mutex_lock(&th.lock);
+    atomic_store(&th.quit, true);
+    pthread_cond_signal(&th.work);
+    pthread_mutex_unlock(&th.lock);
+    pthread_join(th.id, NULL);
+    th.on = false;
+    return true;
+}
+
+void sound_sync(void) { catch_up(); }
+
 static struct {                        // output to the host's audio, not machine state
     int16_t  ring[RING];
-    unsigned wpos, rpos;
+    _Atomic unsigned wpos;             // written by the board's side
+    unsigned rpos;                     // read by the game's side
+    _Atomic uint32_t rate_mhz;         // d.rate for the game's side, in 1/1000 Hz
     bool     log;
 } output;
 
@@ -82,6 +230,7 @@ static void board_reset(void)
 {
     d.bank = 0;
     d.input_full = false;
+    atomic_store(&command_read, true);
     adsp_reset();
     adsp_set_irq(ADSP_IRQ0, false);
     adsp_set_irq(ADSP_IRQ1, false);
@@ -106,6 +255,8 @@ static uint16_t dm_read(uint16_t addr)
     if (addr < 0x3000) return rom[((uint32_t)d.bank * BANK_WORDS + (addr - 0x2000)) % ROM_WORDS];
     if (addr >= 0x3400 && addr < 0x3800) {
         // reading the input latch acknowledges it
+        // only if there was one: the game may just have queued the next command
+        if (d.input_full) atomic_store(&command_read, true);
         d.input_full = false;
         adsp_set_irq(ADSP_IRQ2, false);
         return d.input_data;
@@ -127,14 +278,16 @@ static void dm_write(uint16_t addr, uint16_t v)
 
 static void sample_out(int16_t s)
 {
-    output.ring[output.wpos++ % RING] = s;
-    if (output.wpos - output.rpos > RING) output.rpos = output.wpos - RING;
+    unsigned w = atomic_load_explicit(&output.wpos, memory_order_relaxed);
+    output.ring[w % RING] = s;
+    atomic_store_explicit(&output.wpos, w + 1, memory_order_release);
 }
 
 static void sample_rate(double hz)
 {
     if (output.log && hz != d.rate) fprintf(stderr, "dcs: sample rate %.1f Hz\n", hz);
     d.rate = hz;
+    atomic_store_explicit(&output.rate_mhz, (uint32_t)(hz * 1000 + 0.5), memory_order_relaxed);
 }
 
 static void reboot(void)
@@ -176,7 +329,7 @@ bool sound_init(const char *rom_dir)
 // Everything back to power-on, including the DSP's RAM (identical on every machine).
 void sound_power_on(void)
 {
-    queued.n = 0;
+    catch_up();
     static const adsp_hooks_t h = {
         .pm_read = pm_read, .pm_write = pm_write,
         .dm_read = dm_read, .dm_write = dm_write,
@@ -185,40 +338,54 @@ void sound_power_on(void)
     };
     adsp_init(&h);
     memset(&d, 0, sizeof d);
-    d.rate = 31250;
+    sample_rate(31250);
     board_reset();
 }
 
 void sound_reset_w(bool state)
 {
-    catch_up();
-    if (!state) {
-        if (!d.held && output.log) fprintf(stderr, "dcs: reset asserted\n");
-        d.held = true;
-        board_reset();
-    } else d.held = false;
+    if (!state && output.log) fprintf(stderr, "dcs: reset asserted\n");
+    if (!state) catch_up();                 // a command still waiting is lost with the reset
+    put(EVENT(EV_RESET, state));
+    give();
+    if (!state) catch_up();
 }
 
 void sound_data_w(uint16_t data)
 {
-    catch_up();
     if (output.log) fprintf(stderr, "dcs: cmd %04x\n", data);
-    d.input_data = data;
-    d.input_full = true;
-    adsp_set_irq(ADSP_IRQ2, true);
+    // a command not read yet is overwritten: which of them the board's next
+    // read belongs to is only known once it has caught up
+    if (!atomic_load(&command_read)) catch_up();
+    if (atomic_load(&command_read)) atomic_store(&command_read, false);
+    put(EVENT(EV_DATA, data));
+    give();
 }
 
-bool sound_input_empty(void) { catch_up(); return !d.input_full; }
+bool sound_input_empty(void)
+{
+    if (atomic_load(&command_read)) return true;
+#ifndef UC_TEST_BREAK_WAIT
+    if (th.on) wait_for(added, true);
+#else
+    if (th.on) give();
+#endif
+    else catch_up();
+    return atomic_load(&command_read);
+}
 
 size_t sound_state(uint8_t *buf, bool load)
 {
-    if (buf && load) queued.n = 0;      // what was queued belongs to the state being left
-    else if (buf) catch_up();
+    if (buf) catch_up();
     size_t n = sizeof d;
     if (buf && load) memcpy(&d, buf, sizeof d);
     else if (buf) memcpy(buf, &d, sizeof d);
     n += adsp_state(buf ? buf + n : NULL, load);
-    if (buf && load) adsp_code_reload();
+    if (buf && load) {
+        adsp_code_reload();
+        atomic_store(&command_read, !d.input_full);
+        sample_rate(d.rate);
+    }
     return n;
 }
 
@@ -245,18 +412,23 @@ int sound_code_images(adsprec_image_t *out, int max)
 
 void sound_run(int cycles)
 {
-    if (cycles <= 0) return;
-    if (cycles > 0xffff || queued.n == sizeof queued.cycles / sizeof *queued.cycles) catch_up();
-    if (cycles > 0xffff) { if (!d.held) adsp_run(cycles); return; }
-    queued.cycles[queued.n++] = (uint16_t)cycles;
+    if (cycles > 0) put(EVENT(EV_RUN, cycles));
 }
 
-double sound_rate(void) { catch_up(); return d.rate; }
+double sound_rate(void)
+{
+    if (!th.on) catch_up();
+    return atomic_load_explicit(&output.rate_mhz, memory_order_relaxed) / 1000.0;
+}
 
+// With the sound thread: the samples there are so far, without waiting.
 int sound_fetch(int16_t *out, int max)
 {
-    catch_up();
+    if (th.on) give();
+    else catch_up();
+    unsigned w = atomic_load_explicit(&output.wpos, memory_order_acquire);
+    if (w - output.rpos > RING - 4096) output.rpos = w - (RING - 4096);     // nobody took them for long
     int n = 0;
-    while (n < max && output.rpos != output.wpos) out[n++] = output.ring[output.rpos++ % RING];
+    while (n < max && output.rpos != w) out[n++] = output.ring[output.rpos++ % RING];
     return n;
 }

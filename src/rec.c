@@ -3,6 +3,7 @@
 #include "rec.h"
 #include "game.h"
 #include "adsp.h"
+#include "sound.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -50,6 +51,7 @@ static bool use(const rec_module_t *m)
     fprintf(stderr, "rec: %u functions, %u entry points, %u KB of code\n",
             m->nfuncs, m->nlabels, rec_image_words * 4 / 1024);
     bool dsp = m->ndsp && m->sizeof_adsp == adsp_core_size();
+    sound_sync();
     adsp_use_code(dsp ? m->dsp : NULL, dsp ? m->ndsp : 0);
     return true;
 }
@@ -57,7 +59,7 @@ static bool use(const rec_module_t *m)
 void rec_init(void) { use(rec_module_init(rec_host_info())); }
 
 // The module itself stays loaded: little memory, and it is never called again.
-void rec_unload(void) { rec_enabled = false; rec_mod = NULL; adsp_use_code(NULL, 0); }
+void rec_unload(void) { rec_enabled = false; rec_mod = NULL; sound_sync(); adsp_use_code(NULL, 0); }
 
 bool rec_use_module(rec_module_init_fn init) { return init && use(init(rec_host_info())); }
 
