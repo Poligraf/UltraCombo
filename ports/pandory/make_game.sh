@@ -1,24 +1,27 @@
 #!/bin/sh
-# make_game.sh <your ROM zip or folder> <your kinst.chd or kinst2.chd> <output folder> [--sdk <toolchain checkout>] [--host]
+# make_game.sh <your ROM zip or folder> <your kinst.chd or kinst2.chd> <output folder> [--sdk <toolchain checkout>] [--profile <folder>] [--host]
 #
 # Makes, on your PC and from your own Killer Instinct or Killer Instinct 2 files (MAME's "kinst" and "kinst2"), what the
 # program needs on the device: the game's code translated and compiled for the Pandory DX (ki1-code.so or ki2-code.so), the
 # disk as a plain image, and the ROMs. Which game it is comes from the ROMs. Run it once for each game, into the same folder.
 # Copy the pandory folder it leaves in the output folder onto the root of the card, over the one from ultracombo.zip.
 # What it makes comes from your ROMs: it is for you only, do not pass it on.
+# --profile: a folder with ki1/ and ki2/, holding what gcc recorded (.gcda) while a module built with -fprofile-generate
+# played the same game: about a tenth faster, the same results. See README.md.
 # --host makes ki1-code.so for this PC instead (for the tests in tests/).
 # Needs: gcc, make, pkg-config, SDL2 with its headers, python3, unzip, and the pandorydx-toolchain checkout.
 set -e
-SDK=/opt/pandorydx; HOST=0; N=0
+SDK=/opt/pandorydx; HOST=0; N=0; PROFILE=
 while [ $# -gt 0 ]; do
     case "$1" in
         --sdk) SDK=$2; shift;;
+        --profile) PROFILE=$(cd "$2" && pwd) || exit 1; shift;;
         --host) HOST=1;;
         *) N=$((N + 1)); eval "A$N=\$1";;
     esac
     shift
 done
-[ $N -eq 3 ] || { sed -n '2,11p' "$0" >&2; exit 2; }
+[ $N -eq 3 ] || { sed -n '2,13p' "$0" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 for T in gcc make pkg-config python3 unzip; do command -v $T >/dev/null || { echo "$T is not installed" >&2; exit 1; }; done
 pkg-config --exists sdl2 || { echo "SDL2's development files are not installed" >&2; exit 1; }
@@ -79,9 +82,15 @@ mkdir "$W/gen"
 cp "$ROOT/src/rec_gen.h" "$ROOT/src/rec_abi.h" "$ROOT/src/adsp_core.h" "$W/gen/"
 
 echo "5/5 the game's code: compile (a minute or two)"
-for F in "$W"/gen/*.c; do echo "$F"; done | xargs -P "$(nproc)" -I{} "$CC" $CFLAGS -DREC_MODULE -DREC_WINDOW -fPIC -w -fno-strict-aliasing \
-    -fno-stack-protector -fvisibility=hidden -I"$W/gen" -c {} -o {}.o || { echo "compiling failed: send the lines above" >&2; exit 1; }
-"$CC" -shared -nostdlib -s -o "$OUT/$ID-code.so" "$W"/gen/*.o -lgcc
+if [ -n "$PROFILE" ] && [ $HOST = 0 ]; then
+    ls "$PROFILE/$ID"/*.gcda >/dev/null || exit 1
+    CFLAGS="$CFLAGS -fprofile-use=$PROFILE/$ID -fprofile-correction -Werror=coverage-mismatch"
+fi
+mkdir "$W/obj"; cd "$W/obj"   # gcc finds a function's profile by the object's name and the source's path as given here
+for F in ../gen/*.c; do basename "$F" .c; done | xargs -P "$(nproc)" -I{} "$CC" $CFLAGS -DREC_MODULE -DREC_WINDOW -fPIC -w -fno-strict-aliasing \
+    -fno-stack-protector -fvisibility=hidden -I../gen -c ../gen/{}.c -o {}.o || { echo "compiling failed: send the lines above" >&2; exit 1; }
+"$CC" -shared -nostdlib -s -o "$OUT/$ID-code.so" *.o -lgcc
+cd "$ROOT"
 if [ $HOST = 1 ]; then ln -sf "$CHD" "$OUT/$SET.chd"; fi
 echo "done: $OUT"
 [ $HOST = 1 ] || echo "copy $(dirname "$(dirname "$OUT")") onto the root of the card"

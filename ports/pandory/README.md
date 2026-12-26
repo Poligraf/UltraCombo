@@ -43,6 +43,10 @@ code made from it; `make_game.sh` makes those on your PC from your own files.
 ## Tests (on the PC, with your own files)
 
 * `tests/unit_test.c`: button map, Start filter, shortcuts, picture placement.
+* `make_game.sh ... --profile DIR` uses a recorded profile (6 to 10% less time in the game's code, the same results). To record one,
+  compile the translated `gen/*.c` with make_game.sh's flags plus `-fprofile-generate`, from a folder beside `gen` as
+  `-c ../gen/x.c -o x.o`, link with `-lgcov -lc`, play it headless under qemu (`--headless FRAMES --script ...`), and put the
+  `.gcda` files in `DIR/ki1` or `DIR/ki2`. They belong to one exact translation of your ROMs: keep them to yourself.
 * `make_game.sh ... --host`, `tests/build_host.sh PROG`, then `tests/check_buttons.py PROG GAMEDIR STATE [ki2]` (each cabinet button
   against the arcade's button, by the machine's state hash) and `tests/check_scaling.py` (every pixel).
   STATE: `ultracombo-dist --headless 2800 --script "$(cat tools/regress-ki1.txt)" --save-at 2800 FILE`.
