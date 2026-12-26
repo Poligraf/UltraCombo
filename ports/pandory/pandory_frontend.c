@@ -5,6 +5,7 @@
 #endif
 #include <errno.h>
 #include <fcntl.h>
+#include <link.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -12,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 #include <SDL.h>
@@ -476,6 +478,24 @@ static void *disk_main(void *a) {
     free(b);
     return a;
 }
+/* The code itself is read from the card when it is first used, a page at a time: that was a frame of 80 ms at the start of a
+   fight. So all of it is read before the game starts, and stays. */
+static int code_segments(struct dl_phdr_info *o, size_t n, void *sum) {
+    (void)n;
+    for (int i = 0; i < o->dlpi_phnum; ++i) {
+        const ElfW(Phdr) *h = &o->dlpi_phdr[i];
+        uintptr_t from = (o->dlpi_addr + h->p_vaddr) & ~(uintptr_t)4095, to = o->dlpi_addr + h->p_vaddr + h->p_filesz;
+        if (h->p_type != PT_LOAD || !h->p_filesz || h->p_filesz > 32u << 20) continue;
+        if (!mlock((void *)from, to - from)) *(size_t *)sum += to - from;
+    }
+    return 0;
+}
+static void code_into_memory(void) {
+    size_t sum = 0;
+    double t = now_ms();
+    dl_iterate_phdr(code_segments, &sum);
+    fprintf(stderr, "code: %.1f MB held in memory, read in %.0f ms\n", sum / 1048576.0, now_ms() - t);
+}
 /* The kernel handles USB on the first core: the game and the sound board keep off it and off each other */
 static void pin(pthread_t t, int core, const char *what) {
     cpu_set_t s;
@@ -749,6 +769,7 @@ int frontend_main(void) {
     test_step = getenv("ULTRACOMBO_TEST_STEP") != NULL;
 #endif
     frame_no = (unsigned)machine_frame();
+    code_into_memory();
     if (!emu_start()) return 1;
     if (atoi(getenv("ULTRACOMBO_PIN") ? getenv("ULTRACOMBO_PIN") : "1")) {
         pin(th_emu, 3, "the game");
