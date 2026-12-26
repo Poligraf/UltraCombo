@@ -147,7 +147,7 @@ static void gen_op(char *out, size_t outn, uint32_t pc, uint32_t op, bool dl)
     const char *D = dl ? "true" : "false";
     char P[16], interp[96], RS[8], RT[8], ea[48], e[160];
     snprintf(P, sizeof P, "0x%08xu", pc);
-    snprintf(interp, sizeof interp, "if (rec_op(0x%08xu, %s, %s)) return;", op, P, D);
+    snprintf(interp, sizeof interp, "SYNC(); if (rec_op(0x%08xu, %s, %s)) return; RELOAD();", op, P, D);
     snprintf(RS, sizeof RS, REG, rs);
     snprintf(RT, sizeof RT, REG, rt);
     snprintf(ea, sizeof ea, "(uint32_t)(%s + %dll)", RS, imm);
@@ -238,13 +238,11 @@ static void gen_op(char *out, size_t outn, uint32_t pc, uint32_t op, bool dl)
     if (o == 0x2f) { out[0] = 0; return; }                          // CACHE
     const char *un = o == 0x22 ? "lwl" : o == 0x26 ? "lwr" : o == 0x1a ? "ldl" : o == 0x1b ? "ldr" : NULL;
     if (un) {
-        char put[24] = "";
-        if (rt) snprintf(put, sizeof put, " %s = _t;", RT);
-        snprintf(out, outn, "{ uint64_t _t = %s; if (!rec_%s(&_t, %s, %s, %s)) return;%s }", RT, un, ea, P, D, put);
+        snprintf(out, outn, "UN_LD(%s, %u, %s, %s, %s);", un, rt, ea, P, D);
         return;
     }
     un = o == 0x2a ? "swl" : o == 0x2e ? "swr" : o == 0x2c ? "sdl" : o == 0x2d ? "sdr" : NULL;
-    if (un) { snprintf(out, outn, "if (!rec_%s(%s, %s, %s, %s)) return;", un, RT, ea, P, D); return; }
+    if (un) { snprintf(out, outn, "SYNC(); if (!rec_%s(%s, %s, %s, %s)) return; RELOAD();", un, RT, ea, P, D); return; }
     if (o == 0x10 && rs <= 1 && rd != 1 && rd != 13) {
         // MFC0/DMFC0 except Random and Cause (Cause polling is how idle loops are found)
         char val[96], w[128];
@@ -252,7 +250,7 @@ static void gen_op(char *out, size_t outn, uint32_t pc, uint32_t op, bool dl)
         else if (rs == 0) snprintf(val, sizeof val, "SX32(cpu.cp0[%u])", rd);
         else snprintf(val, sizeof val, "cpu.cp0[%u]", rd);
         wr(w, sizeof w, rt, val);
-        snprintf(out, outn, "if (!rec_cop0_usable()) { rec_op(0x%08xu, %s, %s); return; } %s", op, P, D, w);
+        snprintf(out, outn, "SYNC(); if (!rec_cop0_usable()) { rec_op(0x%08xu, %s, %s); return; } %s", op, P, D, w);
         return;
     }
     snprintf(out, outn, "%s", interp);                               // COP0/1, LL/SC, traps...
@@ -268,6 +266,31 @@ static void gen_cond(char *out, size_t n, uint32_t op)
     else if (o == 7 || o == 0x17) snprintf(out, n, "(int64_t)" REG " > 0", rs);
     else if (o == 0x11) snprintf(out, n, "%s((cpu.fcr31 >> 23) & 1)", (op >> 16) & 1 ? "" : "!");
     else snprintf(out, n, "%s", (op >> 16) & 1 ? "false" : "true");  // BC0
+}
+
+// An unaligned doubleword is read by a pair, "ldr rt,x(rs)" and "ldl
+// rt,x+7(rs)", in either order; both games copy their backgrounds with rows of
+// one, then rows of the other. Find the second half of the pair that word i
+// starts: straight-line code between them that leaves rt, rs and memory alone.
+// The first then does nothing and the second reads all 8 bytes.
+static int pair_of(uint32_t lo, int i, int n, const flow_t *fl)
+{
+    uint32_t a = word(lo + 4u * (uint32_t)i);
+    unsigned o = a >> 26, rs = (a >> 21) & 31, rt = (a >> 16) & 31;
+    if ((o != 0x1a && o != 0x1b) || !rt || rs == rt) return 0;
+    int off = s16(a) + (o == 0x1b ? 7 : -7);
+    if (off != (int16_t)off) return 0;
+    uint32_t want = (o == 0x1b ? 0x1au : 0x1bu) << 26 | (a & 0x03ff0000u) | (off & 0xffff);
+    for (int j = i + 1; j < n && j < i + 40; j++) {
+        uint32_t b = word(lo + 4u * (uint32_t)j);
+        if (fl[j].kind || fl[j - 1].kind) return 0;
+        if (b == want) return j;
+        // between them: only other such loads, and lui / addiu / daddiu, to other registers
+        unsigned p = b >> 26, t = (b >> 16) & 31;
+        if (p != 0x1a && p != 0x1b && p != 0x09 && p != 0x0f && p != 0x19) return 0;
+        if (t == rt || t == rs || ((b >> 21) & 31) == rt) return 0;
+    }
+    return 0;
 }
 
 typedef struct { uint32_t pc; int fn; } label_t;
@@ -300,6 +323,12 @@ static void gen_function(sb_t *out, uint32_t lo, uint32_t hi, label_t **labels, 
         if ((oa == 4 || oa == 5) && oa + ob == 9 && (a & 0x03ff0000u) == (b & 0x03ff0000u) &&
             fl[i].tgt == fl[i + 1].tgt && fl[i + 2].kind == K_NONE) { pair[i] = 1; bad[i] = 0; }
     }
+    int *first = calloc((size_t)n + 1, sizeof *first);   // first[j]: the word + 1 whose pair j completes
+    uint8_t *skip = calloc((size_t)n + 1, 1);
+    for (int i = 0; i < n; i++) {
+        int j = (i && fl[i - 1].kind) ? 0 : pair_of(lo, i, n, fl);
+        if (j && !first[j]) { first[j] = i + 1; skip[i] = 1; }
+    }
     for (int i = 0; i < n; i++)
         if (lset[i] && !bad[i]) {
             if (*nlabels == *labcap) { *labcap = *labcap ? *labcap * 2 : 4096; *labels = realloc(*labels, sizeof **labels * (size_t)*labcap); }
@@ -314,7 +343,7 @@ static void gen_function(sb_t *out, uint32_t lo, uint32_t hi, label_t **labels, 
 
 #define IDX(pc) ((int)(((pc) - lo) / 4))
 #define IN(pc) ((pc) >= lo && (pc) < hi)
-    sbf(out, "void f_%08x(void)\n{\n    REC_LOCALS\n    switch (cpu.pc) {\n", lo);
+    sbf(out, "void f_%08x(void)\n{\n    REC_FN_LOCALS\n    switch (cpu.pc) {\n", lo);
     for (int i = 0; i < n; i++)
         if (lset[i] && !bad[i]) sbf(out, "    case 0x%08xu: goto L_%08x;\n", lo + 4u * (uint32_t)i, lo + 4u * (uint32_t)i);
     sbf(out, "    default: return;\n    }\n");
@@ -335,13 +364,22 @@ static void gen_function(sb_t *out, uint32_t lo, uint32_t hi, label_t **labels, 
                 if (fl[j].kind) { len = (int)((k - pc) / 4) + 2; break; }
                 k += 4;
             }
-            if (len) sbf(out, "L_%08x: cpu.cycles += %d;\n", pc, len);
+            if (len) sbf(out, "L_%08x: CYCLES(%d);\n", pc, len);
             else sbf(out, "L_%08x:\n", pc);
             seg_start = false;
         }
         uint32_t op = word(pc);
         flow_t f = fl[i];
         if (bad[i]) { sbf(out, "    EXIT(0x%08xu);\n", pc); pc += 4; seg_start = true; continue; }
+        if (skip[i]) { sbf(out, "    // %08x: with its other half below\n", pc); pc += 4; continue; }
+        if (first[i]) {
+            uint32_t q = lo + 4u * (uint32_t)(first[i] - 1), op0 = word(q);
+            bool r1 = op0 >> 26 == 0x1b;                             // ldr came first
+            sbf(out, "    LD_PAIR(%u, (uint32_t)(R[%u] + %dll), %s, %d, 0x%08xu, %s, %d, 0x%08xu);\n", (op >> 16) & 31, (op >> 21) & 31,
+                s16(r1 ? op0 : op), r1 ? "ldr" : "ldl", r1 ? 0 : 7, q, r1 ? "ldl" : "ldr", r1 ? 7 : 0, pc);
+            pc += 4;
+            continue;
+        }
         if (f.kind == K_NONE) { gen_op(op1, sizeof op1, pc, op, false); sbf(out, "    %s\n", op1); pc += 4; continue; }
 
         uint32_t slot_pc = pc + 4;
@@ -353,7 +391,7 @@ static void gen_function(sb_t *out, uint32_t lo, uint32_t hi, label_t **labels, 
             } else snprintf(jmp, sizeof jmp, "EXIT(0x%08xu);", t);
             gen_cond(cond, sizeof cond, op);
             gen_op(slot, sizeof slot, pc + 8, word(pc + 8), true);   // the second branch's delay slot
-            sbf(out, "    if (!(%s)) { cpu.cycles++; %s } %s\n", cond, slot, jmp);
+            sbf(out, "    if (!(%s)) { CYCLES(1); %s } %s\n", cond, slot, jmp);
             pc = (pc + 8 < hi && lab[IDX(pc + 8)]) ? pc + 8 : pc + 12;
             seg_start = true;
             continue;
@@ -388,7 +426,7 @@ static void gen_function(sb_t *out, uint32_t lo, uint32_t hi, label_t **labels, 
             tail[0] = 0;
             if (f.link) snprintf(tail, sizeof tail, "R[31] = SX32(0x%08xu); ", pc + 8);
             if (f.kind == K_B) sbf(out, "    { bool _c = %s; %s%s if (_c) { %s } }\n", cond, tail, slot, jmp);
-            else sbf(out, "    { bool _c = %s; %sif (_c) { %s %s } else cpu.cycles--; }\n", cond, tail, slot, jmp);
+            else sbf(out, "    { bool _c = %s; %sif (_c) { %s %s } else CYCLES(-1); }\n", cond, tail, slot, jmp);
         }
         // fall-through (not taken) continues after the delay slot
         uint32_t nxt = pc + 8;
@@ -402,7 +440,7 @@ static void gen_function(sb_t *out, uint32_t lo, uint32_t hi, label_t **labels, 
     sbf(out, "    EXIT(0x%08xu);\n}\n\n", hi);
 #undef IDX
 #undef IN
-    free(fl); free(lset); free(bad); free(lab); free(pair);
+    free(fl); free(lset); free(bad); free(lab); free(pair); free(first); free(skip);
 }
 
 static int cmp_label(const void *a, const void *b)

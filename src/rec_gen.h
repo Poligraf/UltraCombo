@@ -171,6 +171,24 @@ static inline void rec_ddivu(uint64_t rs, uint64_t rt)
         else { rec_store(_a, (uint64_t)_v, size, PC, DL); if (cpu_exc) return; } \
     } while (0)
 
+// What functions open with, count cycles by, and wrap calls into the program
+// with. The window variant at the end keeps the cycle count in a local.
+#define REC_FN_LOCALS REC_LOCALS
+#define CYCLES(n) (cpu.cycles += (n))
+#define SYNC() ((void)0)
+#define RELOAD() ((void)0)
+#define UN_LD(op, r, ea, PC, DL) do {                                       \
+        uint64_t _t = R[r]; if (!rec_##op(&_t, ea, PC, DL)) return;           \
+        if (r) R[r] = _t;                                                    \
+    } while (0)
+// ldr/ldl pair: 8 bytes from any address, in the order the game has them
+#define LD_PAIR(r, ea, op1, off1, PC1, op2, off2, PC2) do {                 \
+        uint32_t _e = (ea); uint64_t _t = R[r];                              \
+        if (!rec_##op1(&_t, _e + off1, PC1, false)) return;                  \
+        if (!rec_##op2(&_t, _e + off2, PC2, false)) return;                  \
+        R[r] = _t;                                                           \
+    } while (0)
+
 // Unaligned LWL/LWR/SWL/SWR/LDL/LDR/SDL/SDR: read (and write back) the
 // aligned word containing ea, merging as the interpreter does. Return false
 // when an exception was raised.
@@ -277,17 +295,17 @@ static inline bool rec_cop0_usable(void)
 #undef ST
 #undef EXIT
 #undef STOP
-#undef REC_LOCALS
-#define REC_LOCALS cpu_t *const cpu_l_ = rec_cpu_; uint8_t *const ram_l_ = rec_ram_; \
-                   uint8_t *const dirty_l_ = rec_dirty_; (void)cpu_l_; (void)ram_l_; (void)dirty_l_; \
-                   uint8_t *const win_ = rec_host_->window; (void)win_;
-#define REC_FN_LOCALS REC_LOCALS uint32_t cyc = (uint32_t)cpu.cycles; const uint32_t lim_ = (uint32_t)rec_deadline; \
-                   const bool *const irqp_ = &irq_dirty;
-#ifndef PUTREGS
-#define PUTREGS()
-#endif
-#define PUTCYC() (cpu.cycles += (uint32_t)(cyc - (uint32_t)cpu.cycles))
-#define SYNC() do { PUTCYC(); PUTREGS(); } while (0)
+#undef REC_FN_LOCALS
+#undef CYCLES
+#undef SYNC
+#undef RELOAD
+#undef UN_LD
+#undef LD_PAIR
+#define REC_FN_LOCALS REC_LOCALS uint8_t *const win_ = rec_host_->window; const bool *const irqp_ = &irq_dirty; \
+                   uint32_t cyc = (uint32_t)cpu.cycles; const uint32_t lim_ = (uint32_t)rec_deadline;
+#define CYCLES(n) (cyc += (uint32_t)(n))
+#define SYNC() ((void)(cpu.cycles += (uint32_t)(cyc - (uint32_t)cpu.cycles)))
+#define RELOAD() ((void)(cyc = (uint32_t)cpu.cycles))
 #define EXIT(t) do { SYNC(); cpu.pc = (t); cpu.npc = (t) + 4; return; } while (0)
 #define STOP() ((int32_t)(cyc - lim_) >= 0 || *irqp_)
 #define REC_PLAIN(a) __builtin_expect(((a) & 0xd0000000u) == 0x80000000u, 1)
@@ -297,12 +315,29 @@ static inline bool rec_cop0_usable(void)
         if (REC_PLAIN(_a)) _v = *(const T *)REC_WIN(_a);                      \
         else { uint8_t *_p = REC_TLBC(_a, rd);                               \
             if ((_a & 0xc0000000u) != 0x80000000u && _p && !(_a & (size - 1))) _v = *(const T *)_p; \
-            else { SYNC(); _v = (T)rec_load(_a, size, PC, DL); cyc = (uint32_t)cpu.cycles; if (cpu_exc) return; } } \
+            else { SYNC(); _v = (T)rec_load(_a, size, PC, DL); RELOAD(); if (cpu_exc) return; } } \
         dst;                                                                 \
     } while (0)
 #define ST(T, val, va, size, PC, DL) do {                                   \
         uint32_t _a = (va); T _v = (T)(val);                                 \
         if (REC_PLAIN(_a) && (_a & 0x1fffffffu) - 0x08000000u >= 0x40000u) *(T *)REC_WIN(_a) = _v; \
-        else { SYNC(); rec_store(_a, (uint64_t)_v, size, PC, DL); cyc = (uint32_t)cpu.cycles; if (cpu_exc) return; } \
+        else { SYNC(); rec_store(_a, (uint64_t)_v, size, PC, DL); RELOAD(); if (cpu_exc) return; } \
+    } while (0)
+typedef uint64_t rec_u64_u __attribute__((aligned(1), may_alias));
+#define UN_LD(op, r, ea, PC, DL) do {                                       \
+        uint32_t _e = (ea);                                                  \
+        if ((r) == 0 && REC_PLAIN(_e)) break;       /* only touches memory: a prefetch */ \
+        uint64_t _t = R[r]; SYNC(); if (!rec_##op(&_t, _e, PC, DL)) return; RELOAD(); \
+        if (r) R[r] = _t;                                                    \
+    } while (0)
+#define LD_PAIR(r, ea, op1, off1, PC1, op2, off2, PC2) do {                 \
+        uint32_t _e = (ea);                                                  \
+        if (REC_PLAIN(_e)) R[r] = *(const rec_u64_u *)REC_WIN(_e);            \
+        else {                                                               \
+            uint64_t _t = R[r]; SYNC();                                      \
+            if (!rec_##op1(&_t, _e + off1, PC1, false)) return;              \
+            if (!rec_##op2(&_t, _e + off2, PC2, false)) return;              \
+            RELOAD(); R[r] = _t;                                             \
+        }                                                                    \
     } while (0)
 #endif
