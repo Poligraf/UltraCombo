@@ -191,6 +191,10 @@ static inline void rec_ddivu(uint64_t rs, uint64_t rt)
         R[r] = _t;                                                           \
     } while (0)
 
+// the halves of an unaligned 8-byte write to x, "sdl x+7" and "sdr x" in either order
+#define SD_PAIR(v, x, op, off, PC, DL) do { if (!rec_##op(v, (x) + off, PC, DL)) return; } while (0)
+#define SD_REST SD_PAIR
+
 // Unaligned LWL/LWR/SWL/SWR/LDL/LDR/SDL/SDR: read (and write back) the
 // aligned word containing ea, merging as the interpreter does. Return false
 // when an exception was raised.
@@ -303,6 +307,8 @@ static inline bool rec_cop0_usable(void)
 #undef RELOAD
 #undef UN_LD
 #undef LD_PAIR
+#undef SD_PAIR
+#undef SD_REST
 #undef CALL
 #define REC_FN_LOCALS REC_LOCALS uint8_t *const win_ = rec_host_->window; const bool *const irqp_ = &irq_dirty; \
                    uint32_t cyc = (uint32_t)cpu.cycles; const uint32_t lim_ = (uint32_t)rec_deadline;
@@ -343,7 +349,7 @@ extern int rec_depth_;
         cpu.cur_pc = (ret); cpu.in_delay = false;                            \
         goto L;                                                              \
     } while (0)
-typedef uint64_t rec_u64_u __attribute__((aligned(1), may_alias));
+typedef uint32_t rec_u32_u __attribute__((aligned(1), may_alias));   // as two words: gcc 6 takes 8 bytes through the stack
 #define UN_LD(op, r, ea, PC, DL) do {                                       \
         uint32_t _e = (ea);                                                  \
         if ((r) == 0 && REC_PLAIN(_e)) break;       /* only touches memory: a prefetch */ \
@@ -352,12 +358,27 @@ typedef uint64_t rec_u64_u __attribute__((aligned(1), may_alias));
     } while (0)
 #define LD_PAIR(r, ea, op1, off1, PC1, op2, off2, PC2) do {                 \
         uint32_t _e = (ea);                                                  \
-        if (REC_PLAIN(_e)) R[r] = *(const rec_u64_u *)REC_WIN(_e);            \
+        if (REC_PLAIN(_e)) {                                                 \
+            const rec_u32_u *_p = (const rec_u32_u *)REC_WIN(_e);            \
+            uint32_t _lo = _p[0], _hi = _p[1]; R[r] = (uint64_t)_hi << 32 | _lo; \
+        }                                                                    \
         else {                                                               \
             uint64_t _t = R[r]; SYNC();                                      \
             if (!rec_##op1(&_t, _e + off1, PC1, false)) return;              \
             if (!rec_##op2(&_t, _e + off2, PC2, false)) return;              \
             RELOAD(); R[r] = _t;                                             \
         }                                                                    \
+    } while (0)
+// The first half writes all 8 bytes when they are plain RAM and the second then
+// nothing; elsewhere each does its own. The address is the same in both.
+#define SD_PLAIN(a) (REC_PLAIN(a) && ((a) & 0x1fffffffu) - 0x08000000u >= REC_CODE_BYTES)
+#define SD_PAIR(v, x, op, off, PC, DL) do {                                 \
+        uint32_t _x = (x); uint64_t _v = (v);                                \
+        if (SD_PLAIN(_x)) { rec_u32_u *_p = (rec_u32_u *)REC_WIN(_x); _p[0] = (uint32_t)_v; _p[1] = (uint32_t)(_v >> 32); } \
+        else { SYNC(); if (!rec_##op(_v, _x + off, PC, DL)) return; RELOAD(); } \
+    } while (0)
+#define SD_REST(v, x, op, off, PC, DL) do {                                 \
+        uint32_t _x = (x);                                                   \
+        if (!SD_PLAIN(_x)) { SYNC(); if (!rec_##op(v, _x + off, PC, DL)) return; RELOAD(); } \
     } while (0)
 #endif

@@ -293,6 +293,38 @@ static int pair_of(uint32_t lo, int i, int n, const flow_t *fl)
     return 0;
 }
 
+// The same for a doubleword written by "sdl rt,x+7(rs)" and "sdr rt,x(rs)".
+// The first writes all 8 bytes, the second nothing, so the second must not be
+// enterable, and nothing between them may touch memory. The second may be the
+// delay slot of a branch.
+static int store_pair_of(uint32_t lo, int i, int n, const flow_t *fl, const uint8_t *lset)
+{
+    uint32_t a = word(lo + 4u * (uint32_t)i);
+    unsigned o = a >> 26, rs = (a >> 21) & 31, rt = (a >> 16) & 31;
+    if (o != 0x2c && o != 0x2d) return 0;
+    int off = s16(a) + (o == 0x2d ? 7 : -7);
+    if (off != (int16_t)off) return 0;
+    uint32_t want = (o == 0x2d ? 0x2cu : 0x2du) << 26 | (a & 0x03ff0000u) | (off & 0xffff);
+    for (int j = i + 1; j < n && j < i + 8; j++) {
+        uint32_t b = word(lo + 4u * (uint32_t)j);
+        if (fl[j].kind == K_B && j == i + 1 && !lset[j] && j + 1 < n && !fl[j + 1].kind && !lset[j + 1] &&
+            word(lo + 4u * (uint32_t)j + 4) == want) return j + 1;
+        if (fl[j].kind || lset[j]) return 0;
+        if (b == want) return j;
+        unsigned p = b >> 26, t = (b >> 16) & 31;
+        if ((p != 0x09 && p != 0x0f && p != 0x19) || t == rt || t == rs) return 0;
+    }
+    return 0;
+}
+
+// C for one half of such a pair
+static void gen_store_half(char *out, size_t outn, uint32_t pc, uint32_t op, bool second, bool ds)
+{
+    bool left = op >> 26 == 0x2c;
+    snprintf(out, outn, "%s(" REG ", (uint32_t)(" REG " + %dll), %s, %d, 0x%08xu, %s);", second ? "SD_REST" : "SD_PAIR",
+             (op >> 16) & 31, (op >> 21) & 31, s16(op) - (left ? 7 : 0), left ? "sdl" : "sdr", left ? 7 : 0, pc, ds ? "true" : "false");
+}
+
 typedef struct { uint32_t pc; int fn; } label_t;
 
 // C for the MIPS function occupying [lo, hi); its entry labels are appended to `labels`.
@@ -328,6 +360,12 @@ static void gen_function(sb_t *out, uint32_t lo, uint32_t hi, label_t **labels, 
     for (int i = 0; i < n; i++) {
         int j = (i && fl[i - 1].kind) ? 0 : pair_of(lo, i, n, fl);
         if (j && !first[j]) { first[j] = i + 1; skip[i] = 1; }
+    }
+    uint8_t *half = calloc((size_t)n + 1, 1);            // 1, 2: the halves of a written pair
+    for (int i = 0; i < n; i++) {
+        if (half[i] || (i && fl[i - 1].kind)) continue;
+        int j = store_pair_of(lo, i, n, fl, lset);
+        if (j) { half[i] = 1; half[j] = 2; }
     }
     for (int i = 0; i < n; i++)
         if (lset[i] && !bad[i]) {
@@ -380,6 +418,7 @@ static void gen_function(sb_t *out, uint32_t lo, uint32_t hi, label_t **labels, 
             pc += 4;
             continue;
         }
+        if (half[i]) { gen_store_half(op1, sizeof op1, pc, op, half[i] == 2, false); sbf(out, "    %s\n", op1); pc += 4; continue; }
         if (f.kind == K_NONE) { gen_op(op1, sizeof op1, pc, op, false); sbf(out, "    %s\n", op1); pc += 4; continue; }
 
         uint32_t slot_pc = pc + 4;
@@ -396,7 +435,8 @@ static void gen_function(sb_t *out, uint32_t lo, uint32_t hi, label_t **labels, 
             seg_start = true;
             continue;
         }
-        gen_op(slot, sizeof slot, slot_pc, word(slot_pc), true);
+        if (i + 1 < n && half[i + 1]) gen_store_half(slot, sizeof slot, slot_pc, word(slot_pc), true, true);
+        else gen_op(slot, sizeof slot, slot_pc, word(slot_pc), true);
         unsigned rs = (op >> 21) & 31, rd = (op >> 11) & 31;
         if (f.kind == K_ERET) {
             gen_op(op1, sizeof op1, pc, op, false);
@@ -444,7 +484,7 @@ static void gen_function(sb_t *out, uint32_t lo, uint32_t hi, label_t **labels, 
     sbf(out, "    EXIT(0x%08xu);\n}\n\n", hi);
 #undef IDX
 #undef IN
-    free(fl); free(lset); free(bad); free(lab); free(pair); free(first); free(skip);
+    free(fl); free(lset); free(bad); free(lab); free(pair); free(first); free(skip); free(half);
 }
 
 static int cmp_label(const void *a, const void *b)
