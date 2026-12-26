@@ -10,6 +10,7 @@
 
 cpu_t cpu;
 bool cpu_trace;
+uint64_t cpu_skipped;           // cycles of recognised waiting loops, not executed
 bool cpu_idle, cpu_idle_slice;
 
 #define RS ((op >> 21) & 31)
@@ -662,6 +663,16 @@ static inline void branch_likely(bool cond, uint32_t op)
 
 static inline void trap_if(bool c) { if (c) cpu_exception(EXC_TR, 0, false); }
 
+// 64 x 64 -> 128 bits, without __int128 (32-bit hosts have none)
+static void mul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
+{
+    uint64_t al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32;
+    uint64_t ll = al * bl, lh = al * bh, hl = ah * bl, hh = ah * bh;
+    uint64_t mid = (ll >> 32) + (uint32_t)lh + (uint32_t)hl;
+    *lo = (mid << 32) | (uint32_t)ll;
+    *hi = hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+}
+
 static void exec_special(uint32_t op)
 {
     uint64_t rs = R(RS), rt = R(RT);
@@ -697,10 +708,11 @@ static void exec_special(uint32_t op)
         if (b == 0) { cpu.lo = SX32(0xffffffffu); cpu.hi = SX32(a); }
         else { cpu.lo = SX32(a / b); cpu.hi = SX32(a % b); }
         break; }
-    case 0x1c: { __int128 p = (__int128)(int64_t)rs * (int64_t)rt;             // DMULT
-        cpu.lo = (uint64_t)p; cpu.hi = (uint64_t)(p >> 64); break; }
-    case 0x1d: { unsigned __int128 p = (unsigned __int128)rs * rt;             // DMULTU
-        cpu.lo = (uint64_t)p; cpu.hi = (uint64_t)(p >> 64); break; }
+    case 0x1c: mul64(rs, rt, &cpu.hi, &cpu.lo);                               // DMULT
+        if ((int64_t)rs < 0) cpu.hi -= rt;
+        if ((int64_t)rt < 0) cpu.hi -= rs;
+        break;
+    case 0x1d: mul64(rs, rt, &cpu.hi, &cpu.lo); break;                        // DMULTU
     case 0x1e: { int64_t a = (int64_t)rs, b = (int64_t)rt;                     // DDIV
         if (b == 0) { cpu.lo = a < 0 ? 1 : ~0ull; cpu.hi = a; }
         else if (a == INT64_MIN && b == -1) { cpu.lo = a; cpu.hi = 0; }
@@ -942,6 +954,7 @@ void cpu_skip(uint64_t n)
         cpu.r[r] = SX32((uint32_t)cpu.r[r] + (uint32_t)(n / idle_loop.len) * (uint32_t)(int32_t)idle_loop.cnt_imm);
     }
     cpu.cycles += n;
+    cpu_skipped += n;
     compare_check();
 }
 

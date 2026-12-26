@@ -373,6 +373,7 @@ static void pad_removed(SDL_JoystickID id)
 // virtual gamepads, in that order ('?': a plain joystick with no gamepad layout).
 static void attach_test_pads(void)
 {
+#if SDL_VERSION_ATLEAST(2, 24, 0)
     static char buf[512];
     const char *e = getenv("KI2_VIRTUAL_PADS");
     if (!e) return;
@@ -388,6 +389,7 @@ static void attach_test_pads(void)
         d.name = pad ? tok : tok + 1;
         if (SDL_JoystickAttachVirtualEx(&d) < 0) fprintf(stderr, "virtual pad: %s\n", SDL_GetError());
     }
+#endif
 }
 
 // Give player p the pad c, as chosen in the menu, and remember it by name.

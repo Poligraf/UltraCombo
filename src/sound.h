@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include "adsprec.h"
 
+extern bool sound_timing; extern double sound_ms; extern unsigned sound_catch_ups;
 bool   sound_init(const char *rom_dir);
 void   sound_reset_w(bool state);      // bit 0 of the sound reset register
 void   sound_data_w(uint16_t data);    // latched on rising edge of sound control bit 1

@@ -8,10 +8,42 @@
 #include <stdio.h>
 #include <string.h>
 
-uint8_t ram[RAM_SIZE];
+uint8_t ram[RAM_SIZE] __attribute__((aligned(65536)));
 uint8_t ram_dirty[RAM_PAGES];
 uint8_t rom[ROM_SIZE];
 hw_t hw = { .p1 = 0xffffffffu, .p2 = 0xffffffffu, .volume = 0xffffffffu, .dsw = 0xffffffffu };
+
+#ifdef __linux__
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+uint8_t *mem_window(void)
+{
+    static uint8_t *w;
+    if (w) return w;
+    int fd = (int)syscall(SYS_memfd_create, "ram", 0u);
+    if (fd < 0) return 0;
+    if (ftruncate(fd, RAM_SIZE) || pwrite(fd, ram, RAM_SIZE, 0) != RAM_SIZE) { close(fd); return 0; }
+    uint8_t *p = mmap(0, 0x40000000u, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) { close(fd); return 0; }
+    bool ok = true;
+    for (int k = 0; k < 2; k++) {           // KSEG0, KSEG1
+        uint8_t *s = p + k * 0x20000000u;
+        ok &= mmap(s, RAM0_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) != MAP_FAILED;
+        ok &= mmap(s + 0x08000000u, RAM2_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, RAM0_SIZE) != MAP_FAILED;
+    }
+    // last: `ram` itself becomes the same memory
+    if (ok) ok = mmap(ram, RAM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) != MAP_FAILED;
+    close(fd);
+    if (!ok) { munmap(p, 0x40000000u); return 0; }
+    return w = p;
+}
+#else
+uint8_t *mem_window(void) { return 0; }
+#endif
 
 static const uint16_t *selected_buffer(void)
 {

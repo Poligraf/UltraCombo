@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define ROM_WORDS   0x800000u          // 16 MB 16-bit region, EPROMs on the low byte
 #define BANK_WORDS  0x1000u
@@ -34,11 +35,23 @@ static struct {
     unsigned n;
 } queued;
 
+bool sound_timing;                     // KI2_SPEED: time spent in the sound board
+double sound_ms;
+unsigned sound_catch_ups;
+
 static void catch_up(void)
 {
+    if (!queued.n) return;
+    struct timespec t0, t1;
+    if (sound_timing) clock_gettime(CLOCK_MONOTONIC, &t0);
     for (unsigned i = 0; i < queued.n; i++)
         if (!d.held) adsp_run(queued.cycles[i]);
     queued.n = 0;
+    sound_catch_ups++;
+    if (sound_timing) {
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        sound_ms += (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    }
 }
 
 static struct {                        // output to the host's audio, not machine state

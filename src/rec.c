@@ -23,7 +23,7 @@ const rec_host_t *rec_host_info(void)
         REC_ABI_VERSION, sizeof(cpu_t), sizeof(tlbc_t), &cpu, ram, ram_dirty, tlbc,
         &rec_code_lo, &rec_code_size, &irq_dirty, &cpu_exc, &rec_deadline,
         rec_load, rec_store, rec_op,
-        adsp_core(), (uint32_t)adsp_core_size(), adsp_pm_changed,
+        adsp_core(), (uint32_t)adsp_core_size(), mem_window(), adsp_pm_changed,
     };
     return &host;
 }

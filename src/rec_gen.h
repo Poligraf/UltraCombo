@@ -50,14 +50,6 @@ static int rec_add_ov(int32_t a, int32_t b, int32_t *r) { int64_t s = (int64_t)a
 static int rec_sub_ov(int32_t a, int32_t b, int32_t *r) { int64_t s = (int64_t)a - b; *r = (int32_t)s; return s != *r; }
 #define __builtin_add_overflow(a, b, r) rec_add_ov((a), (b), (r))
 #define __builtin_sub_overflow(a, b, r) rec_sub_ov((a), (b), (r))
-static void rec_mul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
-{
-    uint64_t al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32;
-    uint64_t ll = al * bl, lh = al * bh, hl = ah * bl, hh = ah * bh;
-    uint64_t mid = (ll >> 32) + (uint32_t)lh + (uint32_t)hl;
-    *lo = (mid << 32) | (uint32_t)ll;
-    *hi = hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
-}
 #define REC_LOAD(T, v, p) ((v) = *(const T *)(p))
 #define REC_STORE(T, p, v) (*(T *)(p) = (v))
 #elif defined(REC_MODULE)
@@ -66,6 +58,17 @@ static void rec_mul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
 #else
 #define REC_LOAD(T, v, p) memcpy(&(v), (p), sizeof(T))
 #define REC_STORE(T, p, v) memcpy((p), &(v), sizeof(T))
+#endif
+
+#if defined(__TINYC__) || !defined(__SIZEOF_INT128__)     // no 128-bit integers
+static void rec_mul64(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
+{
+    uint64_t al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32;
+    uint64_t ll = al * bl, lh = al * bh, hl = ah * bl, hh = ah * bh;
+    uint64_t mid = (ll >> 32) + (uint32_t)lh + (uint32_t)hl;
+    *lo = (mid << 32) | (uint32_t)ll;
+    *hi = hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+}
 #endif
 
 #define R cpu.r
@@ -101,7 +104,7 @@ static inline void rec_divu(uint64_t rs, uint64_t rt)
     if (b == 0) { cpu.lo = SX32(0xffffffffu); cpu.hi = SX32(a); }
     else { cpu.lo = SX32(a / b); cpu.hi = SX32(a % b); }
 }
-#if defined(__TINYC__)
+#if defined(__TINYC__) || !defined(__SIZEOF_INT128__)
 static inline void rec_dmultu(uint64_t rs, uint64_t rt) { REC_LOCALS rec_mul64(rs, rt, &cpu.hi, &cpu.lo); }
 static inline void rec_dmult(uint64_t rs, uint64_t rt)
 {
@@ -265,3 +268,41 @@ static inline bool rec_cop0_usable(void)
     uint32_t sr = (uint32_t)cpu.cp0[CP0_STATUS];
     return !(sr & SR_KSU) || (sr & (SR_EXL | SR_ERL)) || (sr & 0x10000000u);
 }
+
+#ifdef REC_WINDOW
+// Memory through the program's RAM window (mem_window), and the cycle count
+// in a local (low 32 bits; SYNC writes it back). For one known game: its
+// accesses are aligned, and only KSEG0/1 below 0x10000000 is plain RAM.
+#undef LD
+#undef ST
+#undef EXIT
+#undef STOP
+#undef REC_LOCALS
+#define REC_LOCALS cpu_t *const cpu_l_ = rec_cpu_; uint8_t *const ram_l_ = rec_ram_; \
+                   uint8_t *const dirty_l_ = rec_dirty_; (void)cpu_l_; (void)ram_l_; (void)dirty_l_; \
+                   uint8_t *const win_ = rec_host_->window; (void)win_;
+#define REC_FN_LOCALS REC_LOCALS uint32_t cyc = (uint32_t)cpu.cycles; const uint32_t lim_ = (uint32_t)rec_deadline; \
+                   const bool *const irqp_ = &irq_dirty;
+#ifndef PUTREGS
+#define PUTREGS()
+#endif
+#define PUTCYC() (cpu.cycles += (uint32_t)(cyc - (uint32_t)cpu.cycles))
+#define SYNC() do { PUTCYC(); PUTREGS(); } while (0)
+#define EXIT(t) do { SYNC(); cpu.pc = (t); cpu.npc = (t) + 4; return; } while (0)
+#define STOP() ((int32_t)(cyc - lim_) >= 0 || *irqp_)
+#define REC_PLAIN(a) __builtin_expect(((a) & 0xd0000000u) == 0x80000000u, 1)
+#define REC_WIN(a) (win_ + ((a) - 0x80000000u))
+#define LD(T, dst, va, size, PC, DL) do {                                   \
+        uint32_t _a = (va); T _v;                                            \
+        if (REC_PLAIN(_a)) _v = *(const T *)REC_WIN(_a);                      \
+        else { uint8_t *_p = REC_TLBC(_a, rd);                               \
+            if ((_a & 0xc0000000u) != 0x80000000u && _p && !(_a & (size - 1))) _v = *(const T *)_p; \
+            else { SYNC(); _v = (T)rec_load(_a, size, PC, DL); cyc = (uint32_t)cpu.cycles; if (cpu_exc) return; } } \
+        dst;                                                                 \
+    } while (0)
+#define ST(T, val, va, size, PC, DL) do {                                   \
+        uint32_t _a = (va); T _v = (T)(val);                                 \
+        if (REC_PLAIN(_a) && (_a & 0x1fffffffu) - 0x08000000u >= 0x40000u) *(T *)REC_WIN(_a) = _v; \
+        else { SYNC(); rec_store(_a, (uint64_t)_v, size, PC, DL); cyc = (uint32_t)cpu.cycles; if (cpu_exc) return; } \
+    } while (0)
+#endif

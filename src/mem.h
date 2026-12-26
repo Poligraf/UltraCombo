@@ -12,6 +12,11 @@ extern uint8_t ram[RAM_SIZE];
 #define ram2 (ram + RAM0_SIZE)
 extern uint8_t rom[ROM_SIZE];
 
+// KSEG0 and KSEG1 (1 GB from 0x80000000) as one stretch of host addresses,
+// with `ram` where the board has it and zeros elsewhere: translated code
+// reaches RAM with one addition. NULL if the host cannot map it.
+uint8_t *mem_window(void);
+
 // Set for each 4 KB page of `ram` written since the last state checkpoint.
 // Every store into RAM must mark its page (stores never cross a page).
 extern uint8_t ram_dirty[RAM_PAGES];

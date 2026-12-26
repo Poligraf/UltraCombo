@@ -949,7 +949,11 @@ int main(int argc, char **argv)
             if (ms > max_ms) max_ms = ms;
             if (f % 60 == 0) {
                 if (getenv("KI2_SPEED")) {
-                    static uint64_t last_cyc, last_int;
+                    static uint64_t last_cyc, last_int, last_skip;
+                    fprintf(stderr, "executed %.2fM a frame; ", ((cpu.cycles - last_cyc) - (cpu_skipped - last_skip)) / 60e6);
+                    last_skip = cpu_skipped;
+                    fprintf(stderr, "sound %.2f ms, %.1f syncs; ", sound_ms / 60, sound_catch_ups / 60.0);
+                    sound_ms = 0; sound_catch_ups = 0; sound_timing = true;
                     fprintf(stderr, "frames %d-%d: %.1f ms/frame (%.0f%% speed) worst %.1f ms, %.0f%% interpreted, code gen %u\n", f - 59, f, acc_ms / 60, 100.0 * (1000.0 / FRAME_HZ) / (acc_ms / 60), max_ms,
                             100.0 * (cpu_interp_count - last_int) / (double)(cpu.cycles - last_cyc + 1), rec_code_gen);
                     last_cyc = cpu.cycles; last_int = cpu_interp_count;
