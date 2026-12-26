@@ -1,5 +1,6 @@
 // DCS sound board interface.
 #pragma once
+#include <pthread.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -7,6 +8,7 @@
 
 extern _Atomic bool sound_timing; extern _Atomic uint32_t sound_us; extern _Atomic unsigned sound_waits;
 bool   sound_use_thread(bool on);      // run the board on another core (the result is the same)
+bool   sound_thread_id(pthread_t *id); // false: it does not run
 void   sound_sync(void);               // wait until the board has caught up with the game
 bool   sound_init(const char *rom_dir);
 void   sound_reset_w(bool state);      // bit 0 of the sound reset register

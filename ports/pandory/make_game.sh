@@ -1,8 +1,9 @@
 #!/bin/sh
-# make_game.sh <your ROM zip or folder> <your kinst.chd> <output folder> [--sdk <toolchain checkout>] [--host]
+# make_game.sh <your ROM zip or folder> <your kinst.chd or kinst2.chd> <output folder> [--sdk <toolchain checkout>] [--host]
 #
-# Makes, on your PC and from your own Killer Instinct files (MAME's "kinst"), what the program needs on the device: the
-# game's code translated and compiled for the Pandory DX (ki1-code.so), the disk as a plain image, and the ROMs.
+# Makes, on your PC and from your own Killer Instinct or Killer Instinct 2 files (MAME's "kinst" and "kinst2"), what the
+# program needs on the device: the game's code translated and compiled for the Pandory DX (ki1-code.so or ki2-code.so), the
+# disk as a plain image, and the ROMs. Which game it is comes from the ROMs. Run it once for each game, into the same folder.
 # Copy the pandory folder it leaves in the output folder onto the root of the card, over the one from ultracombo.zip.
 # What it makes comes from your ROMs: it is for you only, do not pass it on.
 # --host makes ki1-code.so for this PC instead (for the tests in tests/).
@@ -17,7 +18,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-[ $N -eq 3 ] || { sed -n '2,10p' "$0" >&2; exit 2; }
+[ $N -eq 3 ] || { sed -n '2,11p' "$0" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 for T in gcc make pkg-config python3 unzip; do command -v $T >/dev/null || { echo "$T is not installed" >&2; exit 1; }; done
 pkg-config --exists sdl2 || { echo "SDL2's development files are not installed" >&2; exit 1; }
@@ -33,16 +34,27 @@ mkdir -p "$A3"; OUT=$(cd "$A3" && pwd)/pandory/ultracombo/run
 mkdir -p "$OUT"
 W=$(mktemp -d "$OUT/work.XXXXXX"); trap 'rm -rf "$W"' EXIT; trap 'exit 1' INT TERM HUP
 
-ROMS="ki-l15d.u98 u10-l1 u11-l1 u12-l1 u13-l1 u33-l1 u34-l1 u35-l1 u36-l1"
+in_set() { if [ -d "$A1" ]; then [ -f "$A1/$1" ]; else unzip -Z1 "$A1" | grep -qx "$1"; fi; }
+if in_set ki2-l14.u98; then
+    ID=ki2; SET=kinst2; BOOT=ki2-l14.u98
+    ROMS="$BOOT ki2_l1.u10 ki2_l1.u11 ki2_l1.u12 ki2_l1.u13 ki2_l1.u33 ki2_l1.u34 ki2_l1.u35 ki2_l1.u36"
+else
+    ID=ki1; SET=kinst; BOOT=ki-l15d.u98
+    ROMS="$BOOT u10-l1 u11-l1 u12-l1 u13-l1 u33-l1 u34-l1 u35-l1 u36-l1"
+fi
+echo "game: $ID ($SET)"
 echo "1/5 the ROMs"
 for R in $ROMS; do
     if [ -d "$A1" ]; then cp "$A1/$R" "$OUT/$R" || { echo "$R is not in $A1" >&2; exit 1; }
-    else unzip -q -o -j "$A1" "$R" -d "$OUT" || { echo "$R is not in $A1 (the set \"kinst\" of a current MAME has it)" >&2; exit 1; }; fi
+    else unzip -q -o -j "$A1" "$R" -d "$OUT" || { echo "$R is not in $A1 (the set \"$SET\" of a current MAME has it)" >&2; exit 1; }; fi
 done
-python3 - "$OUT" <<'P'
+python3 - "$OUT" $ROMS <<'P'
 import sys, zlib
 want = {'ki-l15d.u98':0x7b65ca3d,'u10-l1':0xb6cc155f,'u11-l1':0x0b5e05df,'u12-l1':0xd05ce6ad,'u13-l1':0x7d0954ea,
-        'u33-l1':0x8bbe4f0c,'u34-l1':0xb2e73603,'u35-l1':0x0aaef4fc,'u36-l1':0x0577bb60}
+        'u33-l1':0x8bbe4f0c,'u34-l1':0xb2e73603,'u35-l1':0x0aaef4fc,'u36-l1':0x0577bb60,
+        'ki2-l14.u98':0x27d0285e,'ki2_l1.u10':0xfdf6ed51,'ki2_l1.u11':0xf9e70024,'ki2_l1.u12':0x2994c199,'ki2_l1.u13':0x3fe6327b,
+        'ki2_l1.u33':0x6f4dcdcf,'ki2_l1.u34':0x5db48206,'ki2_l1.u35':0x7245ce69,'ki2_l1.u36':0x8920acbb}
+want = {n: want[n] for n in sys.argv[2:]}
 bad = [f'{n}: CRC32 {c:08x}, expected {w:08x}' for n, w in want.items() for c in [zlib.crc32(open(f'{sys.argv[1]}/{n}', 'rb').read())] if c != w]
 if bad: sys.exit('wrong files:\n  ' + '\n  '.join(bad))
 P
@@ -54,22 +66,22 @@ export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 
 echo "3/5 the disk"
 if [ $HOST = 0 ]; then
-    "$P" --game ki1 --data-dir "$W" --disk "$CHD" --write-raw "$W/kinst.raw" > "$W/raw.log" 2>&1 || { tail -5 "$W/raw.log" >&2; exit 1; }
-    mv "$W/kinst.raw" "$OUT/kinst.raw"
+    "$P" --game $ID --data-dir "$W" --disk "$CHD" --write-raw "$W/$SET.raw" > "$W/raw.log" 2>&1 || { tail -5 "$W/raw.log" >&2; exit 1; }
+    mv "$W/$SET.raw" "$OUT/$SET.raw"
 fi
 
 echo "4/5 the game's code: read and translate"
 mkdir "$W/gen"
-(cd "$W" && KI2_NOREC=1 KI2_DUMP_AT=900 "$P" --game ki1 --data-dir "$W" --rom "$OUT/ki-l15d.u98" --sound "$OUT" --disk "$CHD" \
+(cd "$W" && KI2_NOREC=1 KI2_DUMP_AT=900 "$P" --game $ID --data-dir "$W" --rom "$OUT/$BOOT" --sound "$OUT" --disk "$CHD" \
     --settings "$W/s" --headless 900 > snap.log 2>&1 && [ -s ram0.bin ] &&
- "$P" --game ki1 --data-dir "$W" --rom "$OUT/ki-l15d.u98" --sound "$OUT" --disk "$CHD" --settings "$W/s" \
+ "$P" --game $ID --data-dir "$W" --rom "$OUT/$BOOT" --sound "$OUT" --disk "$CHD" --settings "$W/s" \
     --recomp ram0.bin ram2.bin gen > recomp.log 2>&1) || { tail -5 "$W"/snap.log "$W"/recomp.log >&2; exit 1; }
 cp "$ROOT/src/rec_gen.h" "$ROOT/src/rec_abi.h" "$ROOT/src/adsp_core.h" "$W/gen/"
 
 echo "5/5 the game's code: compile (a minute or two)"
 for F in "$W"/gen/*.c; do echo "$F"; done | xargs -P "$(nproc)" -I{} "$CC" $CFLAGS -DREC_MODULE -DREC_WINDOW -fPIC -w -fno-strict-aliasing \
     -fno-stack-protector -fvisibility=hidden -I"$W/gen" -c {} -o {}.o || { echo "compiling failed: send the lines above" >&2; exit 1; }
-"$CC" -shared -nostdlib -s -o "$OUT/ki1-code.so" "$W"/gen/*.o -lgcc
-if [ $HOST = 1 ]; then ln -sf "$CHD" "$OUT/kinst.chd"; fi
+"$CC" -shared -nostdlib -s -o "$OUT/$ID-code.so" "$W"/gen/*.o -lgcc
+if [ $HOST = 1 ]; then ln -sf "$CHD" "$OUT/$SET.chd"; fi
 echo "done: $OUT"
 [ $HOST = 1 ] || echo "copy $(dirname "$(dirname "$OUT")") onto the root of the card"

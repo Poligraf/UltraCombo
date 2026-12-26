@@ -198,6 +198,8 @@ bool sound_use_thread(bool on)
     return true;
 }
 
+bool sound_thread_id(pthread_t *id) { if (th.on) *id = th.id; return th.on; }
+
 void sound_sync(void) { catch_up(); }
 
 static struct {                        // output to the host's audio, not machine state

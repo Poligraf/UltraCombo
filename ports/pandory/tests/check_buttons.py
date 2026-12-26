@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check_buttons.py PROG GAMEDIR STATE: every cabinet button in the real game, on the PC (build_host.sh made PROG).
+"""check_buttons.py PROG GAMEDIR STATE [ki2]: every cabinet button in the real game, on the PC (build_host.sh made PROG).
 
 GAMEDIR holds your ki-l15d.u98, sound ROMs, kinst.chd or .raw and ki1-code.so built for this PC (make_game.sh --host);
 STATE is a save state in a fight at frame 2800. A key event with the cabinet's scancode goes through the whole front end;
@@ -7,15 +7,17 @@ the machine's state 80 frames later must equal, bit for bit, that of a run in wh
 arcade's button directly, and must differ from a run with no button."""
 import os, subprocess, sys, tempfile, concurrent.futures as cf
 prog, game, state = map(os.path.abspath, sys.argv[1:4])
+G = sys.argv[4] if len(sys.argv) > 4 else 'ki1'
+ROM, SET = {'ki1': ('ki-l15d.u98', 'kinst'), 'ki2': ('ki2-l14.u98', 'kinst2')}[G]
 tmp = tempfile.TemporaryDirectory()
 env0 = dict(os.environ, SDL_VIDEODRIVER='dummy', SDL_RENDER_DRIVER='software', SDL_AUDIODRIVER='dummy', ULTRACOMBO_VBLANK='0',
-            KI2_LOAD_MODULE=game + '/ki1-code.so', KI2_NOCHECKPOINT='1', KI2_DSW='fffff1ff')
-disk = next(p for p in (game + '/kinst.raw', game + '/kinst.chd') if os.path.exists(p))
+            KI2_LOAD_MODULE=game + f'/{G}-code.so', KI2_NOCHECKPOINT='1', KI2_DSW='fffff1ff')
+disk = next(p for p in (f'{game}/{SET}.raw', f'{game}/{SET}.chd') if os.path.exists(p))
 
 def run(name, args, **env):
     d = f'{tmp.name}/{name}'
     os.makedirs(d + '/saves', exist_ok=True)
-    try: r = subprocess.run([prog, '--game', 'ki1', '--data-dir', d, '--rom', game + '/ki-l15d.u98', '--sound', game, '--disk', disk,
+    try: r = subprocess.run([prog, '--game', G, '--data-dir', d, '--rom', f'{game}/{ROM}', '--sound', game, '--disk', disk,
                         '--settings', d + '/s', '--load', state] + args, env=dict(env0, **env), cwd=d, capture_output=True, text=True, timeout=25)
     except subprocess.TimeoutExpired: return 'timeout', '', d
     return r.returncode, r.stdout + r.stderr, d
@@ -71,13 +73,15 @@ with cf.ThreadPoolExecutor(6) as ex:
             return rc == 0 and 'bye' in out and want(out, d), name
         return f
     # a save by Start + A, another button's press, then Start + B brings the saved moment back
-    has = lambda n: lambda out, d: os.path.exists(f'{d}/saves/ki1-slot{n}.state')
+    has = lambda n: lambda out, d: os.path.exists(f'{d}/saves/{G}-slot{n}.state')
     jobs = [lambda _, b=b: button(b) for b in BUTTONS] + [lambda _: start(1), lambda _: start(2)] + [
         nothing('g2821:10:d;g2829:10:u;g2830:44:d;g2835:44:u;g2836:40:d;g2840:40:u', 'keys without a use'),
         menu('1+2', f'g2821:30:d;g2823:31:d;{rel(30,31)}', 30), menu('2+1', f'g2821:31:d;g2824:30:d;{rel(30,31)}', 31),
         menu('Start+Select P1', f'g2821:30:d;g2823:12:d;{rel(30,12)}', 12), menu('Start+Select P2', f'g2821:31:d;g2823:38:d;{rel(31,38)}', 38),
         path('menu: Up to Quit, A leaves with code 0', M + ';' + steps([82, 4]), lambda o, d: 'sel=13' in o, None),
         path('menu, player 2: PageUp to Quit, K leaves', M + ';' + steps([75, 14]), lambda o, d: 'sel=13' in o, None),
+        path('menu: Save, then Load state', M + ';' + steps([81]) + ';m7:4:d;g2826:4:u;g2850:30:d;g2852:31:d;m2:30:u;m2:31:u;' + steps([81, 81]) + ';m10:4:d;g2826:4:u',
+             lambda o, d: 'slot 1 loaded, frame 2823' in o and f'{G}-slot1.state written' in o and hash_of(o) == none),
         path('menu: B, C, E and F do nothing', M + ';' + steps([5, 6, 8, 9, 30]), lambda o, d: hash_of(o) == none and 'sel=0' in o and not any(f'sel={i}' in o for i in range(1, 14))),
         path('menu: Save state', M + ';' + steps([81, 4]), lambda o, d: has(1)(o, d) and hash_of(o) == none),
         path('menu: slot 2 by Right, then Save state', M + ';' + steps([81, 81, 81, 79, 82, 82, 4]), lambda o, d: has(2)(o, d)),

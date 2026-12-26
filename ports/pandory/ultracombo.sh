@@ -1,6 +1,7 @@
 #!/bin/sh
 # UltraCombo (Killer Instinct) for Pandory DX. Lives in <card>/roms_pandory/scripts/; the program is in <card>/pandory/ultracombo/.
 BIN_NAME="ultracombo"
+GAME=ki1; NAME=ultracombo   # ultracombo2.sh is this script for Killer Instinct 2
 GAME_DIR=""
 for DIR in \
     "/media/usb0/pandory/ultracombo" \
@@ -15,8 +16,8 @@ cd "$GAME_DIR" || exit 1
 for GOV in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
     echo performance > "$GOV" 2>/dev/null
 done
-# ultracombo.log is written in the game folder, with frame timing. An empty file called "nolog" there stops both.
-LOG="${GAME_DIR}/ultracombo.log"; PROFILE=1
+# <name of this script>.log is written in the game folder, with frame timing. An empty file called "nolog" there stops both.
+LOG="${GAME_DIR}/${NAME}.log"; PROFILE=1
 if [ -e "${GAME_DIR}/nolog" ]; then LOG=/dev/null; PROFILE=0; fi
 echo "governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)" > "$LOG"
 echo "stack limit: $(ulimit -s), $(grep -E 'MemAvailable|MemFree' /proc/meminfo 2>/dev/null | head -1)" >> "$LOG"
@@ -32,7 +33,7 @@ done
 echo "audio: /tmp/alsa_device.cfg = $(cat /tmp/alsa_device.cfg 2>/dev/null), AUDIODEV=$AUDIODEV, card held by:${HOLD:- nobody}" >> "$LOG"
 # The cabinet's knob sets the volume; the program plays at its normal level.
 echo "volume: mixer at $(amixer cget name='Master Playback Volume' 2>/dev/null | sed -n 's/.*: values=//p')" >> "$LOG"
-set -- ./"$BIN_NAME" --game ki1 --data-dir "$GAME_DIR" "$@"
+set -- ./"$BIN_NAME" --game $GAME --data-dir "$GAME_DIR" "$@"
 # ULTRACOMBO_FRAMESKIP=0 draws every frame.
 # ULTRACOMBO_SCALE=integer, fit or stretch overrides the menu's picture size.
 # ULTRACOMBO_VBLANK=0 runs at the arcade's own 58.96 Hz by the clock, instead of on the display's refresh (59.5 Hz).
@@ -41,5 +42,5 @@ ULTRACOMBO_PROFILE=$PROFILE \
     "$@" >> "$LOG" 2>&1
 EXIT_CODE=$?
 echo "${BIN_NAME} exit code: $EXIT_CODE (128 + n: killed by signal n)" >> "$LOG"
-unset BIN_NAME GAME_DIR DIR GOV LOG PROFILE HOLD P
+unset BIN_NAME GAME NAME GAME_DIR DIR GOV LOG PROFILE HOLD P
 exit "$EXIT_CODE"

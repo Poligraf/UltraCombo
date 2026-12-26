@@ -5,6 +5,7 @@
 #endif
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -119,7 +120,7 @@ static uint32_t blend(uint32_t under, uint32_t over) {
 
 /* A game picture (15 bits, red lowest) into the texture, with the overlay on it if there is one; then on the screen.
    One picture a refresh: a second one would push the first out unseen. */
-static void display_show(const uint16_t *pic, const uint32_t *over) {
+static void display_show(const uint16_t *pic, const uint32_t *over, void (*copied)(void)) {
     SDL_Rect d = { place.x, place.y, place.w, place.h };
     static unsigned last_seq;
     double a = now_ms(), b, at;
@@ -143,6 +144,7 @@ static void display_show(const uint16_t *pic, const uint32_t *over) {
     void test_shot(const uint32_t *, int);
     test_shot(mem, pitch);
 #endif
+    if (copied) copied(); /* the picture itself is not needed any more */
     SDL_UnlockTexture(tex);
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
     SDL_RenderClear(ren);
@@ -231,7 +233,7 @@ static void sound_out(int discard, double speed) {
 }
 
 /* ---- the game's thread ------------------------------------------------------------------------------------------ */
-#define NPICS 3 /* one being drawn, one waiting, one being written */
+#define NPICS 3 /* one being copied, one waiting, one being written */
 static uint16_t pics[NPICS][PIC_W * PIC_H];
 static unsigned pic_made, pic_taken;    /* counts, under mu; picture n is in pics[n % NPICS] */
 static unsigned pic_skipped;
@@ -405,22 +407,101 @@ static int events(int *key) { /* 0: nothing more. What the menu gets: directions
     return 1;
 }
 
+/* ---- the disk image --------------------------------------------------------------------------------------------- */
+/* A read from the card can take 100 ms, which stops the game. So a second thread reads first, and the kernel keeps what it
+   read in memory nobody else needs: the whole image at the start when it is small enough (Killer Instinct, 125 MB), else
+   (Killer Instinct 2, 436 MB) always the next few MB after the place where the game reads. */
+#define DISK_WHOLE (160ll << 20)
+#define DISK_AHEAD (3ll << 20)
+static pthread_t th_disk;
+static int disk_on;
+static pthread_t th_snd;
+static _Atomic int disk_stop;
+static void *disk_main(void *a) {
+    int f = ide_raw_fd();
+    char *b = malloc(1 << 17);
+    long long n = 0;
+    ssize_t k;
+    double t = now_ms();
+    if (f < 0 || !b) { free(b); return a; }
+    if ((long long)ide_image_size() <= DISK_WHOLE) {
+        while (!disk_stop && (k = pread(f, b, 1 << 17, (off_t)n)) > 0) n += k;
+        fprintf(stderr, "disk: %lld MB read ahead in %.1f s\n", n >> 20, (now_ms() - t) / 1e3);
+    } else {
+        long long at = -1, from = 0, end = 0;
+        fprintf(stderr, "disk: %lld MB, read a little ahead of the game\n", (long long)ide_image_size() >> 20);
+        while (!disk_stop) {
+            long long p = (long long)atomic_load(&ide_at_kb) << 10;
+            if (p != at) { at = p; if (p < from || p > end) from = end = p; }
+            if (end >= at + DISK_AHEAD || (k = pread(f, b, 1 << 17, (off_t)end)) <= 0) { SDL_Delay(5); continue; }
+            end += k;
+            n += k;
+        }
+        fprintf(stderr, "disk: %lld MB read ahead\n", n >> 20);
+    }
+    free(b);
+    return a;
+}
+/* The kernel handles USB on the first core: the game and the sound board keep off it and off each other */
+static void pin(pthread_t t, int core, const char *what) {
+    cpu_set_t s;
+    if (sysconf(_SC_NPROCESSORS_ONLN) != 4) return;
+    CPU_ZERO(&s);
+    CPU_SET(core, &s);
+    int e = pthread_setaffinity_np(t, sizeof s, &s);
+    fprintf(stderr, "core %d: %s%s\n", core, what, e ? " (refused)" : "");
+}
+
 /* ---- save states ------------------------------------------------------------------------------------------------ */
 static int slot(void) { return cfg.state_slot >= 1 && cfg.state_slot <= 9 ? cfg.state_slot : 1; }
+/* A state is 8 MB, and the card takes seconds to write that: it goes to memory (/tmp) at once and to the card behind the
+   game's back. Whoever needs the file, or the next save, waits for the writer. */
+static pthread_t th_save;
+static int saving;
+static char save_from[256], save_to[4200];
+static void *save_main(void *a) {
+    char tmp[4210], *b = malloc(1 << 16);
+    size_t n;
+    snprintf(tmp, sizeof tmp, "%s.new", save_to);
+    double t = now_ms();
+    FILE *i = fopen(save_from, "rb"), *o = fopen(tmp, "wb");
+    int ok = i && o && b;
+    while (ok && (n = fread(b, 1, 1 << 16, i))) ok = fwrite(b, 1, n, o) == n;
+    if (ok) ok = !ferror(i);
+    if (i) fclose(i);
+    if (o) ok &= !fclose(o);
+    if (ok) ok = !rename(tmp, save_to);
+    if (!ok) remove(tmp);
+    remove(save_from);
+    free(b);
+    fprintf(stderr, "state: %s %s, %.1f s\n", save_to, ok ? "written" : "NOT written", (now_ms() - t) / 1e3);
+    return a;
+}
+static void save_wait(void) { if (saving) { pthread_join(th_save, NULL); saving = 0; } }
+
 static void state_do(int save) { /* the machine stands */
     char path[4200];
+    save_wait();
     snprintf(path, sizeof path, "%ssaves/%s-slot%d.state", data_dir(), game.id, slot());
     if (save) {
-        if (state_save_file(path)) osd_message("Saved in slot %d", slot());
+        const char *mem = getenv("TMPDIR");
+        snprintf(save_from, sizeof save_from, "%s/ultracombo-%d.state", mem && *mem ? mem : "/tmp", (int)getpid());
+        snprintf(save_to, sizeof save_to, "%s", path);
+        int ok = state_save_file(save_from);
+        if (ok) saving = !pthread_create(&th_save, NULL, save_main, NULL);
+        else { remove(save_from); ok = state_save_file(path); } /* no room there: the slow way */
+        if (ok && !saving && !access(save_from, F_OK)) save_main(NULL);
+        if (ok) osd_message("Saved in slot %d", slot());
         else osd_message("Could not save");
-        fprintf(stderr, "state: slot %d saved, frame %u\n", slot(), (unsigned)machine_frame());
+        fprintf(stderr, "state: slot %d %s, frame %u\n", slot(), ok ? "saved" : "NOT saved", (unsigned)machine_frame());
         return;
     }
     if (access(path, R_OK)) { osd_message("Slot %d is empty", slot()); return; }
-    if (state_load_file(path)) osd_message("Loaded slot %d", slot());
+    int ok = state_load_file(path);
+    if (ok) osd_message("Loaded slot %d", slot());
     else osd_message("Slot %d does not fit this version", slot());
     frame_no = (unsigned)machine_frame();
-    fprintf(stderr, "state: slot %d loaded, frame %u\n", slot(), (unsigned)machine_frame());
+    fprintf(stderr, "state: slot %d %s, frame %u\n", slot(), ok ? "loaded" : "does not fit", (unsigned)machine_frame());
     hw.instant_disk = cfg.disk_speed == 1;
 }
 
@@ -463,7 +544,7 @@ static void menu_draw(void) {
     osd_clear(ov);
     osd_menu(ov, game.title, items, I_COUNT, sel, pending ? "CHANGES APPLY AFTER RESET GAME" : "BUTTON 1: CHOOSE   START: CLOSE");
     osd_draw(ov, NULL);
-    display_show(video_base(), ov);
+    display_show(video_base(), ov, NULL);
 }
 
 static int wrap(int v, int n) { return (v + n) % n; }
@@ -529,7 +610,7 @@ bool picker_message(const char *title, const char *text) {
     for (double t = now_ms(); now_ms() - t < 30000;) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && !e.key.repeat)) return true;
-        display_show(black, ov);
+        display_show(black, ov, NULL);
         SDL_Delay(30);
     }
     return true;
@@ -554,20 +635,29 @@ static void profile_line(void) {
     unsigned skipped = pic_skipped;
     emu_worst = 0;
     pthread_mutex_unlock(&mu);
-    uint32_t snd = atomic_exchange(&sound_us, 0);
+    uint32_t snd = atomic_exchange(&sound_us, 0), disk = atomic_exchange(&ide_wait_us, 0), disk_worst = atomic_exchange(&ide_wait_worst_us, 0);
     if (prof_t0) {
         double f = n + (skipped - k0);
         long rss = 0;
         FILE *m = fopen("/proc/self/statm", "r");
         if (m) { if (fscanf(m, "%*d %ld", &rss) != 1) rss = 0; fclose(m); }
         fprintf(stderr, "profile: %.1f fps | game %.1f (worst %.1f) | sound %.1f | picture %.1f (upload %.1f present %.1f) ms a "
-            "frame, side by side | %u of %.0f pictures skipped | %u waits for sound | waiting %u, underruns %u, loudest %d | %s | %ld MB\n",
+            "frame, side by side | %u of %.0f pictures skipped | %u waits for sound | disk %.1f (worst %.1f) | waiting %u, underruns %u, loudest %d | %s | %ld MB\n",
             f * 1e3 / (t - prof_t0), (busy - b0) / f, worst, snd / 1e3 / f, (t_upload + t_present - u0 - p0) / n, (t_upload - u0) / n,
-            (t_present - p0) / n, skipped - k0, f, sound_waits - s0, ring_fill(&ring), ring.underruns, loudest,
+            (t_present - p0) / n, skipped - k0, f, sound_waits - s0, disk / 1e3 / f, disk_worst / 1e3, ring_fill(&ring), __atomic_load_n(&ring.underruns, __ATOMIC_RELAXED), loudest,
             rec_enabled ? "translated" : "INTERPRETER", rss * 4 / 1024);
     }
     prof_t0 = t; b0 = busy; u0 = t_upload; p0 = t_present; s0 = sound_waits; k0 = skipped; loudest = 0;
     n = 0;
+}
+
+/* Its place is free before the wait for the refresh: so one picture can wait there and another in the queue, and a frame
+   that takes too long is made up for without a gap on the screen. */
+static void pic_free(void) {
+    pthread_mutex_lock(&mu);
+    ++pic_taken;
+    pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&mu);
 }
 
 static void game_tick(void) {
@@ -585,11 +675,7 @@ static void game_tick(void) {
     osd_draw(ov, NULL);
     int any = 0;
     for (int i = PIC_W * 220; i < PIC_W * PIC_H; i += 7) any |= ov[i] != 0; /* a message: its box is there */
-    display_show(pics[n % NPICS], any ? ov : NULL);
-    pthread_mutex_lock(&mu);
-    ++pic_taken;
-    pthread_cond_broadcast(&cv);
-    pthread_mutex_unlock(&mu);
+    display_show(pics[n % NPICS], any ? ov : NULL, pic_free);
     if (profile) profile_line();
 }
 
@@ -628,6 +714,11 @@ int frontend_main(void) {
 #endif
     frame_no = (unsigned)machine_frame();
     if (!emu_start()) return 1;
+    if (atoi(getenv("ULTRACOMBO_PIN") ? getenv("ULTRACOMBO_PIN") : "1")) {
+        pin(th_emu, 3, "the game");
+        if (sound_thread_id(&th_snd)) pin(th_snd, 2, "the sound board");
+    }
+    disk_on = !pthread_create(&th_disk, NULL, disk_main, NULL);
     emu_resume();
 
     while (running) {
@@ -648,6 +739,9 @@ int frontend_main(void) {
         if (a == ACT_SAVE || a == ACT_LOAD) { emu_pause(); state_do(a == ACT_SAVE); emu_resume(); }
     }
     emu_stop();
+    save_wait();
+    disk_stop = 1;
+    if (disk_on) pthread_join(th_disk, NULL);
     ide_flush();
     config_save();
     if (adev) SDL_CloseAudioDevice(adev);

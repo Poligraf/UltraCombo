@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <stddef.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #define fseek64 _fseeki64
@@ -71,6 +72,16 @@ void ide_power_on(void)
     d.size = size;
 }
 
+_Atomic uint32_t ide_at_kb;       // where in a raw image the game last read
+_Atomic uint32_t ide_wait_us, ide_wait_worst_us;     // time spent reading a raw image, for the profile line
+
+static uint64_t now_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
 static const uint8_t *image_block(uint64_t blk)
 {
     int slot = (int)(blk % CACHE_SLOTS);
@@ -83,7 +94,14 @@ static const uint8_t *image_block(uint64_t blk)
             fprintf(stderr, "ide: the CHD has an unreadable block (%llu)\n", (unsigned long long)blk);
             warned = true;
         }
-    } else if (fseek64(raw, (long long)(blk * block_bytes), SEEK_SET) == 0 && fread(b, 1, block_bytes, raw) > 0) {}
+    } else {
+        uint64_t t0 = now_us();
+        ide_at_kb = (uint32_t)(blk * block_bytes >> 10);
+        if (fseek64(raw, (long long)(blk * block_bytes), SEEK_SET) == 0 && fread(b, 1, block_bytes, raw) > 0) {}
+        uint32_t t = (uint32_t)(now_us() - t0);
+        ide_wait_us += t;
+        if (t > ide_wait_worst_us) ide_wait_worst_us = t;
+    }
     cache[slot].at = blk;
     return b;
 }
@@ -114,6 +132,7 @@ uint64_t ide_image_id(void)
     return h;
 }
 
+int ide_raw_fd(void) { return raw ? fileno(raw) : -1; }
 uint8_t *ide_tracked(void) { return tracked; }
 const char *ide_chd_sha1(void) { return chd ? chd_sha1_hex : NULL; }
 uint64_t ide_image_size(void) { return d.size; }

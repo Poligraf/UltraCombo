@@ -1,6 +1,6 @@
 # UltraCombo on the Pandory DX
 
-RK3128 (4 x Cortex-A7, 1.2 GHz), 256 MB, SDL 2.0.7, 640x480. Killer Instinct 1 only. The package holds no game data and no
+RK3128 (4 x Cortex-A7, 1.2 GHz), 256 MB, SDL 2.0.7, 640x480. Killer Instinct and Killer Instinct 2. The package holds no game data and no
 code made from it; `make_game.sh` makes those on your PC from your own files.
 
 ## Build
@@ -9,6 +9,7 @@ code made from it; `make_game.sh` makes those on your PC from your own files.
     ports/pandory/build.sh sdl207/include /opt/pandorydx          # the program: build/pandory/ultracombo.stripped
     ports/pandory/package.sh dist                                 # dist/ultracombo.zip, for the card's root
     ports/pandory/make_game.sh kinst.zip kinst.chd out            # out/pandory: ROMs, disk image, ki1-code.so
+    ports/pandory/make_game.sh kinst2.zip kinst2.chd out          # the same for Killer Instinct 2
 
 `/opt/pandorydx` is a checkout of pandorydx-toolchain (Linaro GCC 6.3.1, the device's libraries).
 
@@ -22,6 +23,10 @@ code made from it; `make_game.sh` makes those on your PC from your own files.
   only when it asks whether a command has been read and it has not. The samples are the same bit for bit.
 * `pandory_frontend.c` replaces `frontend.c`, `video.c`, `shaders.c`, `picker.c`. Threads: display, game, sound board, SDL's audio.
   The game runs on the display's refresh (59.5 Hz, 1% fast, the sound resampled to match) or by the clock (`ULTRACOMBO_VBLANK=0`).
+
+* The disk image is read ahead by a thread of its own (whole for Killer Instinct, 3 MB ahead for the bigger 2), and a save goes
+  to memory first and to the card in the background: a slow card does not stop the game.
+* The game runs on core 3 and the sound board on core 2, away from the USB interrupts on core 0 (`ULTRACOMBO_PIN=0`: off).
 
 ## Controls
 
@@ -38,7 +43,7 @@ code made from it; `make_game.sh` makes those on your PC from your own files.
 ## Tests (on the PC, with your own files)
 
 * `tests/unit_test.c`: button map, Start filter, shortcuts, picture placement.
-* `make_game.sh ... --host`, `tests/build_host.sh PROG`, then `tests/check_buttons.py PROG GAMEDIR STATE` (each cabinet button
+* `make_game.sh ... --host`, `tests/build_host.sh PROG`, then `tests/check_buttons.py PROG GAMEDIR STATE [ki2]` (each cabinet button
   against the arcade's button, by the machine's state hash) and `tests/check_scaling.py` (every pixel).
   STATE: `ultracombo-dist --headless 2800 --script "$(cat tools/regress-ki1.txt)" --save-at 2800 FILE`.
 * `tests/sound_thread_test.sh`: 24 repeats, slowed board, one core, ThreadSanitizer, 50 starts and stops, a broken build.

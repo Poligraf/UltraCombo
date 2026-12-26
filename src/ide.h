@@ -30,3 +30,6 @@ uint64_t ide_image_id(void);             // identity of the image (for netplay)
 
 // Save state: copy the controller state to/from buf (NULL: just return the size).
 size_t ide_state(uint8_t *buf, bool load);
+extern _Atomic uint32_t ide_wait_us, ide_wait_worst_us;   // time spent reading a raw image
+int ide_raw_fd(void);         // the raw image, for pread() only; -1 for a CHD
+extern _Atomic uint32_t ide_at_kb;                        // where the game last read in it

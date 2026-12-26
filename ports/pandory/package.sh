@@ -12,6 +12,7 @@ done
 # miniz has its licence at the end of its header only
 sed -n '/Copyright 2013-2014 RAD/,/THE SOFTWARE\./p' "$ROOT/src/third_party/libchdr/deps/miniz-3.1.2/miniz.c" | sed '/^ \*\*\*/q' > "$G/licenses/miniz.txt"
 cp "$HERE/ultracombo.sh" "$S/roms_pandory/scripts/"
-chmod 755 "$G/ultracombo" "$S/roms_pandory/scripts/ultracombo.sh"; chmod 644 "$G"/*.txt "$G/licenses/"*
+sed -e 's/^GAME=.*/GAME=ki2; NAME=ultracombo2/' -e '2s/(Killer Instinct)/(Killer Instinct 2)/' "$HERE/ultracombo.sh" > "$S/roms_pandory/scripts/ultracombo2.sh"
+chmod 755 "$G/ultracombo" "$S"/roms_pandory/scripts/*.sh; chmod 644 "$G"/*.txt "$G/licenses/"*
 rm -f "$OUT/ultracombo.zip"; (cd "$T" && zip -q -r -X "$OUT/ultracombo.zip" ultracombo); rm -rf "$T"
 echo "$OUT/ultracombo.zip"
