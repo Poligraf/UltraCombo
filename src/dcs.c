@@ -62,7 +62,7 @@ static struct {
 
 _Atomic bool sound_timing;                     // KI2_SPEED: time spent in the sound board
 _Atomic uint32_t sound_us;
-unsigned sound_waits;                  // times the game's side had to wait for the board
+_Atomic unsigned sound_waits;                  // times the game's side had to wait for the board
 
 static void run_event(uint32_t e)
 {

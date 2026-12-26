@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include "adsprec.h"
 
-extern _Atomic bool sound_timing; extern _Atomic uint32_t sound_us; extern unsigned sound_waits;
+extern _Atomic bool sound_timing; extern _Atomic uint32_t sound_us; extern _Atomic unsigned sound_waits;
 bool   sound_use_thread(bool on);      // run the board on another core (the result is the same)
 void   sound_sync(void);               // wait until the board has caught up with the game
 bool   sound_init(const char *rom_dir);

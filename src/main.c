@@ -493,6 +493,10 @@ static void report(bool fatal, const char *fmt, ...)
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
     fprintf(stderr, "%s\n", msg);
+#ifdef PANDORY
+    if (!headless_mode) picker_message(game.product, msg);      // the device's display has no message boxes
+    return;
+#endif
     if (!headless_mode && SDL_ShowSimpleMessageBox(fatal ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_WARNING, game.product, msg, NULL) != 0)
         picker_message(game.product, msg);      // no zenity and no X core fonts: our own window
 }

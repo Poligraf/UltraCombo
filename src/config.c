@@ -22,7 +22,11 @@ typedef struct {
 } opt_t;
 
 static const char *const family_names[] = { "auto", "xbox", "playstation", "switch", "positions", 0 };
-static const char *const scale_names[] = { "fit", "integer", "stretch", 0 };
+static const char *const scale_names[] = { "fit", "integer", "stretch",
+#ifdef PANDORY
+    "auto",
+#endif
+    0 };
 static const char *const pacing_names[] = { "auto", "audio", "vsync", 0 };
 static const char *const p2_health_names[] = { "full", "last_bar", "low", 0 };
 static const char *const blood_names[] = { "none", "low", "medium", "high", 0 };
@@ -89,7 +93,13 @@ static void build_table(void)
     add("video", "window_y", T_INT, &cfg.window_y, "0", 0, 0);
     add("video", "window_w", T_INT, &cfg.window_w, "0", 0, 0);
     add("video", "window_h", T_INT, &cfg.window_h, "0", 0, 0);
-    add("video", "scale", T_ENUM, &cfg.scale_mode, "fit", "fit (largest 4:3), integer (sharpest, may border), stretch", scale_names);
+    add("video", "scale", T_ENUM, &cfg.scale_mode,
+#ifdef PANDORY
+        "auto",
+#else
+        "fit",
+#endif
+        "fit (largest 4:3), integer (sharpest, may border), stretch", scale_names);
     add_str("video", "shader", cfg.shader, "", "a libretro .glslp preset under shaders/ (overrides filter), e.g. shaders/crt/crt-lottes.glslp");
     add_str("video", "shader_params", cfg.shader_params, "", "adjusted shader parameters (set from the menu)");
     add("video", "filter", T_ENUM, &cfg.filter, "sharp",
