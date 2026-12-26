@@ -8,7 +8,8 @@
 #include <ucontext.h>
 #include <unistd.h>
 
-static void put(const char *s) { if (write(2, s, strlen(s)) < 0) { } }
+extern int crash_fd;
+static void put(const char *s) { if (write(crash_fd, s, strlen(s)) < 0) { } }
 static void hex(const char *name, unsigned long v) {
     char b[24];
     int i = 0, sh = (int)sizeof(v) * 8 - 4;
@@ -21,7 +22,7 @@ static void file(const char *path) {
     int f = open(path, O_RDONLY), n;
     put("\n"); put(path); put(":\n");
     if (f < 0) return;
-    while ((n = read(f, b, sizeof b)) > 0) if (write(2, b, n) < 0) break;
+    while ((n = read(f, b, sizeof b)) > 0) if (write(crash_fd, b, n) < 0) break;
     close(f);
 }
 static void crash(int sig, siginfo_t *si, void *uc) {

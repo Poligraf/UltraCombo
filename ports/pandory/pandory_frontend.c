@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #endif
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -407,6 +408,39 @@ static int events(int *key) { /* 0: nothing more. What the menu gets: directions
     return 1;
 }
 
+/* ---- the log ---------------------------------------------------------------------------------------------------- */
+/* The log is on the card, which is mounted so that every write waits for it: a line held the picture up by two or three
+   refreshes. So lines go into a pipe and a thread writes them. A crash note goes straight to the log. */
+int crash_fd = 2; /* the log itself, for pandory_crash.c */
+static pthread_t th_log;
+static int log_on, log_file;
+static void *log_main(void *a) {
+    int f = *(int *)a;
+    char b[4096];
+    ssize_t n;
+    while ((n = read(f, b, sizeof b)) > 0) if (write(log_file, b, (size_t)n) < 0) break;
+    close(f);
+    return NULL;
+}
+static void log_start(void) {
+    static int p[2];
+    if (pipe2(p, O_CLOEXEC)) return;
+    log_file = dup(2);
+    if (log_file < 0 || pthread_create(&th_log, NULL, log_main, &p[0])) { close(p[0]); close(p[1]); return; }
+    crash_fd = log_file;
+    fcntl(p[1], F_SETFL, O_NONBLOCK); /* a card that hangs: lines are lost, the game goes on */
+    dup2(p[1], 2);
+    close(p[1]);
+    log_on = 1;
+}
+static void log_stop(void) {
+    if (!log_on) return;
+    dup2(log_file, 2); /* closes the pipe: the thread writes the rest and ends */
+    crash_fd = 2;
+    pthread_join(th_log, NULL);
+    log_on = 0;
+}
+
 /* ---- the disk image --------------------------------------------------------------------------------------------- */
 /* A read from the card can take 100 ms, which stops the game. So a second thread reads first, and the kernel keeps what it
    read in memory nobody else needs: the whole image at the start when it is small enough (Killer Instinct, 125 MB), else
@@ -623,11 +657,12 @@ bool picker_message(const char *title, const char *text) {
 /* ---- one picture of the game ------------------------------------------------------------------------------------ */
 static void profile_line(void) {
     static unsigned n;
-    static double b0, u0, p0, last;
+    static double b0, u0, p0, last, gap;
     static uint32_t s0;
     static unsigned k0;
     double t = now_ms();
-    if (!prof_t0 || t - last > 100) { prof_t0 = 0; n = 120; } /* the first one, or a stop: start again */
+    if (!prof_t0) n = 120; /* the first one, or the menu was open: start again */
+    else if (t - last > gap) gap = t - last;
     last = t;
     if (++n < 120) return;
     pthread_mutex_lock(&mu);
@@ -642,12 +677,12 @@ static void profile_line(void) {
         FILE *m = fopen("/proc/self/statm", "r");
         if (m) { if (fscanf(m, "%*d %ld", &rss) != 1) rss = 0; fclose(m); }
         fprintf(stderr, "profile: %.1f fps | game %.1f (worst %.1f) | sound %.1f | picture %.1f (upload %.1f present %.1f) ms a "
-            "frame, side by side | %u of %.0f pictures skipped | %u waits for sound | disk %.1f (worst %.1f) | waiting %u, underruns %u, loudest %d | %s | %ld MB\n",
+            "frame, side by side | longest %.0f ms between pictures | %u of %.0f pictures skipped | %u waits for sound | disk %.1f (worst %.1f) | waiting %u, underruns %u, loudest %d | %s | %ld MB\n",
             f * 1e3 / (t - prof_t0), (busy - b0) / f, worst, snd / 1e3 / f, (t_upload + t_present - u0 - p0) / n, (t_upload - u0) / n,
-            (t_present - p0) / n, skipped - k0, f, sound_waits - s0, disk / 1e3 / f, disk_worst / 1e3, ring_fill(&ring), __atomic_load_n(&ring.underruns, __ATOMIC_RELAXED), loudest,
+            (t_present - p0) / n, gap, skipped - k0, f, sound_waits - s0, disk / 1e3 / f, disk_worst / 1e3, ring_fill(&ring), __atomic_load_n(&ring.underruns, __ATOMIC_RELAXED), loudest,
             rec_enabled ? "translated" : "INTERPRETER", rss * 4 / 1024);
     }
-    prof_t0 = t; b0 = busy; u0 = t_upload; p0 = t_present; s0 = sound_waits; k0 = skipped; loudest = 0;
+    prof_t0 = t; b0 = busy; u0 = t_upload; p0 = t_present; s0 = sound_waits; k0 = skipped; loudest = 0; gap = 0;
     n = 0;
 }
 
@@ -687,6 +722,7 @@ int frontend_main(void) {
         !strcmp(e, "stretch") ? SCALE_STRETCH : -1;
     if ((e = getenv("ULTRACOMBO_FRAMESKIP"))) frameskip = atoi(e) != 0;
     if ((e = getenv("ULTRACOMBO_PROFILE"))) profile = atoi(e) != 0;
+    log_start();
     fprintf(stderr, "ultracombo: Pandory DX build\nframe skip: %s\nprofile: %s\n", frameskip ? "on" : "off",
         profile ? "on" : "off (set ULTRACOMBO_PROFILE=1 in the launcher)");
     if (!display_open()) return 1;
@@ -750,5 +786,6 @@ int frontend_main(void) {
     SDL_DestroyWindow(win);
     SDL_Quit();
     fprintf(stderr, "bye\n");
+    log_stop();
     return 0;
 }
