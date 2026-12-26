@@ -177,6 +177,8 @@ static inline void rec_ddivu(uint64_t rs, uint64_t rt)
 #define CYCLES(n) (cpu.cycles += (n))
 #define SYNC() ((void)0)
 #define RELOAD() ((void)0)
+// a call (its return address set): back to the dispatcher, which enters the function
+#define CALL(t, ret, L) EXIT(t)
 #define UN_LD(op, r, ea, PC, DL) do {                                       \
         uint64_t _t = R[r]; if (!rec_##op(&_t, ea, PC, DL)) return;           \
         if (r) R[r] = _t;                                                    \
@@ -301,6 +303,7 @@ static inline bool rec_cop0_usable(void)
 #undef RELOAD
 #undef UN_LD
 #undef LD_PAIR
+#undef CALL
 #define REC_FN_LOCALS REC_LOCALS uint8_t *const win_ = rec_host_->window; const bool *const irqp_ = &irq_dirty; \
                    uint32_t cyc = (uint32_t)cpu.cycles; const uint32_t lim_ = (uint32_t)rec_deadline;
 #define CYCLES(n) (cyc += (uint32_t)(n))
@@ -320,8 +323,25 @@ static inline bool rec_cop0_usable(void)
     } while (0)
 #define ST(T, val, va, size, PC, DL) do {                                   \
         uint32_t _a = (va); T _v = (T)(val);                                 \
-        if (REC_PLAIN(_a) && (_a & 0x1fffffffu) - 0x08000000u >= 0x40000u) *(T *)REC_WIN(_a) = _v; \
+        if (REC_PLAIN(_a) && (_a & 0x1fffffffu) - 0x08000000u >= REC_CODE_BYTES) *(T *)REC_WIN(_a) = _v; \
         else { SYNC(); rec_store(_a, (uint64_t)_v, size, PC, DL); RELOAD(); if (cpu_exc) return; } \
+    } while (0)
+// A call enters the function from here when the dispatcher would do just that: no
+// interrupt to look at, time left, the table valid. The same afterwards, when the
+// function came back to where it was called from. The state is left as the
+// dispatcher leaves it.
+extern int rec_depth_;
+#define REC_GO() (!STOP() && *rec_host_->map_gen == *rec_host_->code_gen)
+#define REC_AT(t) (cpu.pc = (t), cpu.npc = (t) + 4, cpu.cur_pc = (t), cpu.in_delay = false)
+#define CALL(t, ret, L) do {                                                \
+        uint32_t _to = (t), _i = (_to - 0x88000000u) >> 2; rec_fn_t _f;      \
+        if (!REC_GO() || _i >= REC_CODE_BYTES / 4 || (_to & 3) || rec_depth_ >= 32 || !(_f = (*rec_host_->map)[_i])) EXIT(_to); \
+        SYNC(); REC_AT(_to);                                                 \
+        rec_depth_++; _f(); rec_depth_--;                                    \
+        RELOAD();                                                            \
+        if (cpu.pc != (ret) || *rec_host_->idle || !REC_GO()) return;        \
+        cpu.cur_pc = (ret); cpu.in_delay = false;                            \
+        goto L;                                                              \
     } while (0)
 typedef uint64_t rec_u64_u __attribute__((aligned(1), may_alias));
 #define UN_LD(op, r, ea, PC, DL) do {                                       \

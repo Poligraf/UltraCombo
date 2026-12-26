@@ -413,12 +413,16 @@ static void gen_function(sb_t *out, uint32_t lo, uint32_t hi, label_t **labels, 
                 else snprintf(jmp, sizeof jmp, "goto L_%08x;", t);
             } else snprintf(jmp, sizeof jmp, "EXIT(0x%08xu);", t);
         }
+        bool back = pc + 8 < hi && lset[IDX(pc + 8)] && !bad[IDX(pc + 8)];   // a call can come back to a label here
         if (f.kind == K_JR || f.kind == K_JALR) {
             sbf(out, "    { uint32_t _t = (uint32_t)" REG "; ", rs);
             if (f.kind == K_JALR && rd) sbf(out, REG " = SX32(0x%08xu); ", rd, pc + 8);
-            sbf(out, "%s EXIT(_t); }\n", slot);
+            if (f.kind == K_JALR && rd && back) sbf(out, "%s CALL(_t, 0x%08xu, L_%08x); }\n", slot, pc + 8, pc + 8);
+            else sbf(out, "%s EXIT(_t); }\n", slot);
         } else if (f.kind == K_JAL) {
-            sbf(out, "    R[31] = SX32(0x%08xu); %s EXIT(0x%08xu);\n", pc + 8, slot, f.tgt);
+            sbf(out, "    R[31] = SX32(0x%08xu); %s ", pc + 8, slot);
+            if (back) sbf(out, "CALL(0x%08xu, 0x%08xu, L_%08x);\n", f.tgt, pc + 8, pc + 8);
+            else sbf(out, "EXIT(0x%08xu);\n", f.tgt);
         } else if (f.kind == K_J) {
             sbf(out, "    { %s %s }\n", slot, jmp);
         } else {
@@ -524,7 +528,8 @@ bool recomp_generate(const uint8_t *snap0, const uint8_t *snap2, const char *out
     sb_t body = { 0 };
     for (int fi = 0; fi < starts.n && ok; fi++) {
         if (body.n == 0) {
-            sbf(&body, "// Translated from the game's own code by the recompiler. Do not edit or share.\n#include \"rec_gen.h\"\n\n");
+            sbf(&body, "// Translated from the game's own code by the recompiler. Do not edit or share.\n"
+                       "#define REC_CODE_BYTES 0x%xu\n#include \"rec_gen.h\"\n\n", nwords * 4);
         }
         uint32_t lo = starts.v[fi], hi = fi + 1 < starts.n ? starts.v[fi + 1] : end;
         gen_function(&body, lo, hi, &labels, &nlabels, &labcap, fi);
@@ -544,7 +549,8 @@ bool recomp_generate(const uint8_t *snap0, const uint8_t *snap2, const char *out
         for (int k = 0; k < 4; k++) { h ^= (w >> (8 * k)) & 0xff; h *= 0x100000001b3ull; }
     }
     sb_t tab = { 0 };
-    sbf(&tab, "// Translated from the game's own code by the recompiler. Do not edit or share.\n#include \"rec_gen.h\"\n\n");
+    sbf(&tab, "// Translated from the game's own code by the recompiler. Do not edit or share.\n"
+              "#define REC_CODE_BYTES 0x%xu\n#include \"rec_gen.h\"\n\n", nwords * 4);
     for (int fi = 0; fi < starts.n; fi++) sbf(&tab, "void f_%08x(void);\n", starts.v[fi]);
     sbf(&tab, "\nstatic const rec_func_t funcs[] = {\n");
     for (int fi = 0; fi < starts.n; fi++) {
@@ -562,7 +568,7 @@ bool recomp_generate(const uint8_t *snap0, const uint8_t *snap2, const char *out
     }
     sbf(&tab, "};\n\n"
               "#ifdef REC_MODULE\n"
-              "const rec_host_t *rec_host_;\ncpu_t *rec_cpu_;\nuint8_t *rec_ram_, *rec_dirty_;\n"
+              "const rec_host_t *rec_host_;\ncpu_t *rec_cpu_;\nuint8_t *rec_ram_, *rec_dirty_;\nint rec_depth_;\n"
               "#endif\n\n"
               "// the sound DSP's code (rec_dsp.c)\n"
               "extern const rec_dsp_image_t rec_dsp_images_[];\n"

@@ -25,6 +25,7 @@ const rec_host_t *rec_host_info(void)
         &rec_code_lo, &rec_code_size, &irq_dirty, &cpu_exc, &rec_deadline,
         rec_load, rec_store, rec_op,
         adsp_core(), (uint32_t)adsp_core_size(), mem_window(), adsp_pm_changed,
+        &rec_map, &rec_map_gen, &rec_code_gen, &cpu_idle,
     };
     return &host;
 }
