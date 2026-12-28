@@ -11,6 +11,11 @@ code made from it; `make_game.sh` makes those on your PC from your own files.
     ports/pandory/make_game.sh kinst.zip kinst.chd out            # out/pandory: ROMs, disk image, ki1-code.so
     ports/pandory/make_game.sh kinst2.zip kinst2.chd out          # the same for Killer Instinct 2
 
+    ports/pandory/builder/make-kit.sh dist                        # dist/UltraCombo-builder-windows.zip
+
+The Windows builder (`builder/`) is what Windows users run: it does `make_game.sh` inside WSL (Ubuntu) with the toolchain
+packed beside it. It installs nothing itself; it shows the command when tools are missing.
+
 `/opt/pandorydx` is a checkout of pandorydx-toolchain (Linaro GCC 6.3.1, the device's libraries).
 
 ## What is different from upstream

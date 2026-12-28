@@ -2,13 +2,20 @@ ULTRACOMBO FOR PANDORY DX
 Killer Instinct and Killer Instinct 2 (the arcade games), recompiled. Upstream: https://github.com/thefixinhixon/UltraCombo
 
 WHAT YOU MUST ADD
-The game itself is not in this package, and the program does nothing without it. You need MAME's sets "kinst"
-(kinst.zip, kinst.chd) and/or "kinst2" (kinst2.zip, kinst2.chd) and a Linux PC. There, from the source of this port:
-    ports/pandory/make_game.sh kinst.zip kinst.chd output
-    ports/pandory/make_game.sh kinst2.zip kinst2.chd output
-and copy the "pandory" folder from "output" onto the root of the card. It fills <card>/pandory/ultracombo/run/ with
-the ROMs, kinst.raw / kinst2.raw (the disks, 125 and 436 MB) and ki1-code.so / ki2-code.so (the games' code, made from
-your own files: do not pass it on).
+The game itself is not in this package, and the program does nothing without it. You need MAME's "kinst" (kinst.zip and
+kinst.chd) and/or "kinst2" (kinst2.zip and kinst2.chd), and a PC to turn them into the files for the card.
+
+  WINDOWS: download UltraCombo-builder-windows.zip from the page this came from, extract it, put your files into its
+  "roms" folder and double-click "Build UltraCombo (Windows).bat". Its README.txt has every step. When it says DONE, copy
+  the two folders in "output" ("pandory" and "roms_pandory") onto the top level of the card. They include this program.
+
+  LINUX: from the source of this port:
+      ports/pandory/make_game.sh kinst.zip kinst.chd output
+      ports/pandory/make_game.sh kinst2.zip kinst2.chd output
+  and copy the "pandory" folder from "output" onto the top level of the card.
+
+Either way <card>/pandory/ultracombo/run/ ends up with the ROMs, kinst.raw / kinst2.raw (the disks, 125 and 436 MB) and
+ki1-code.so / ki2-code.so (the games' code, made from your own files: do not pass it on).
 
 START
 Start "ultracombo" (Killer Instinct) or "ultracombo2" (Killer Instinct 2) from the scripts list. The arcade board's own start-up takes a while and is slow at first.
