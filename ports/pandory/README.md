@@ -26,6 +26,8 @@ code made from it; `make_game.sh` makes those on your PC from your own files.
 
 * The disk image is read ahead by a thread of its own (whole for Killer Instinct, 3 MB ahead for the bigger 2), and a save goes
   to memory first and to the card in the background: a slow card does not stop the game.
+* The sound is played at 160% of the games' own level (+4 dB; their loudest sample is about a third of full scale), clamped.
+  `ULTRACOMBO_VOLUME=100` is the original level.
 * The game runs on core 3 and the sound board on core 2, away from the USB interrupts on core 0 (`ULTRACOMBO_PIN=0`: off).
 
 ## Controls
@@ -42,7 +44,7 @@ code made from it; `make_game.sh` makes those on your PC from your own files.
 
 ## Tests (on the PC, with your own files)
 
-* `tests/unit_test.c`: button map, Start filter, shortcuts, picture placement.
+* `tests/unit_test.c`: button map, Start filter, shortcuts, picture placement, volume.
 * `make_game.sh ... --profile DIR` uses a recorded profile (6 to 10% less time in the game's code, the same results). To record one,
   compile the translated `gen/*.c` with make_game.sh's flags plus `-fprofile-generate`, from a folder beside `gen` as
   `-c ../gen/x.c -o x.o`, link with `-lgcov -lc`, play it headless under qemu (`--headless FRAMES --script ...`), and put the

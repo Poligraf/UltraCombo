@@ -3,6 +3,7 @@
 #include <string.h>
 #include "../pandory_input.h"
 #include "../pandory_scale.h"
+#include "../pandory_ring.h"
 static int bad;
 #define CHECK(c, ...) do { if (!(c)) { ++bad; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 
@@ -55,6 +56,14 @@ int main(void) {
         CHECK(got == want && n == (want != ACT_NONE), "Start + bit %d early %d: action %d x%d", hot[i].bit, early, got, n);
         CHECK(passed == (want == ACT_NONE), "Start + bit %d: the game saw it: %d", hot[i].bit, passed);
     }
+    for (int v = -32768; v <= 32767; ++v) { /* louder, in order, the same both ways, and never past the end */
+        int o = volume_apply(v, VOLUME_DEFAULT), w = v * 8 / 5;
+        CHECK(o == (w > 32767 ? 32767 : w < -32768 ? -32768 : w), "volume of %d: %d", v, o);
+        CHECK(volume_apply(v, 100) == v && !volume_apply(v, 0), "volume 100 or 0 of %d", v);
+    }
+    CHECK(volume_apply(11784, VOLUME_DEFAULT) == 18854, "the games' loudest sample");
+    CHECK(volume_from(NULL) == 160 && volume_from("") == 160 && volume_from("100") == 100 && volume_from("0") == 0 && volume_from("400") == 400, "volume switch");
+    CHECK(volume_from("401") == 160 && volume_from("-5") == 160 && volume_from("loud") == 160 && volume_from("99999999999") == 160, "bad volume switch");
     { /* after the menu, what is still held is dead until let go */
         input_t in; memset(&in, 0, sizeof in);
         unsigned h[2] = { START | 1, 0 }; uint32_t o[2];

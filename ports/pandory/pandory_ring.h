@@ -47,6 +47,22 @@ static inline void ring_pull(ring_t *q, int16_t *out, uint32_t n, int quiet) {
     }
     __atomic_store_n(&q->r, r, __ATOMIC_RELEASE);
 }
+/* The games are mixed quietly (the loudest sample of 24 stages: 11784 of 32767): percent = 160 is +4 dB. Never wraps. */
+#define VOLUME_DEFAULT 160
+#define VOLUME_MOST 400
+static inline int volume_apply(int v, int percent) {
+    v = v * percent / 100;
+    return v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+}
+static inline int volume_from(const char *s) { /* ULTRACOMBO_VOLUME: 0 to 400, anything else is the default */
+    int v = 0;
+    if (!s || !*s) return VOLUME_DEFAULT;
+    for (; *s; ++s) {
+        if (*s < '0' || *s > '9') return VOLUME_DEFAULT;
+        if ((v = v * 10 + *s - '0') > VOLUME_MOST) return VOLUME_DEFAULT;
+    }
+    return v;
+}
 /* The length of the next frame: up to 0.5% longer when more than "target" wait, shorter when fewer */
 static inline double pace_period(double period, double avgfill, double target) {
     double d = (avgfill - target) / target;

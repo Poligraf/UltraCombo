@@ -25,11 +25,12 @@ In the menu: joystick moves and changes, button 1 chooses, Start or Select close
 The volume knob sets the volume.
 
 FILES IT MAKES (in pandory/ultracombo)
-  ultracombo.log, ultracombo2.log   what happened, with frame timing; make an empty file "nolog" to stop it
+  ultracombo.log, ultracombo2.log   only while a file called "debug" is there: what happened, with frame timing
   ki1.ini, ki2.ini settings; delete it to go back to the defaults
   saves/           the game's own settings and scores, and save states
 
 SWITCHES (in ultracombo.sh and ultracombo2.sh)
+  ULTRACOMBO_VOLUME=160                how loud, in percent of the games' own level (160 is the normal setting)
   ULTRACOMBO_FRAMESKIP=0               draw every picture
   ULTRACOMBO_SCALE=integer|fit|stretch picture size
   ULTRACOMBO_VBLANK=0                  the arcade's own 58.96 Hz instead of the display's rate

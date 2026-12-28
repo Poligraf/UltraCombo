@@ -215,6 +215,7 @@ static void audio_open(void) {
 /* What the board has made so far, resampled (usually from 31250 Hz) into the ring. speed: how much faster than the
    original the game runs, corrected so that the ring neither runs dry nor piles up. */
 static _Atomic int loudest;
+static int volume_pct = VOLUME_DEFAULT; /* set before the threads start */
 static void sound_out(int discard, double speed) {
     static int16_t in[8192], out[2 * 16384];
     static double pos;
@@ -223,7 +224,7 @@ static void sound_out(int discard, double speed) {
     if (discard) { pos = 0; return; }
     double step = sound_rate() / RATE * speed;
     while (pos < n && m < 16384) {
-        int i = (int)pos, a = i ? in[i - 1] : prev, b = in[i], v = (int)(a + (b - a) * (pos - i));
+        int i = (int)pos, a = i ? in[i - 1] : prev, b = in[i], v = volume_apply((int)(a + (b - a) * (pos - i)), volume_pct);
         out[m * 2] = out[m * 2 + 1] = (int16_t)v;
         if (abs(v) > most) most = abs(v);
         ++m;
@@ -746,6 +747,8 @@ int frontend_main(void) {
     fprintf(stderr, "ultracombo: Pandory DX build\nframe skip: %s\nprofile: %s\n", frameskip ? "on" : "off",
         profile ? "on" : "off (set ULTRACOMBO_PROFILE=1 in the launcher)");
     if (!display_open()) return 1;
+    volume_pct = volume_from(getenv("ULTRACOMBO_VOLUME"));
+    fprintf(stderr, "volume: %d%% of the game's own level\n", volume_pct);
     audio_open();
     if (!rec_enabled) { /* the game's code, made from the player's own files on a PC (make_game.sh) */
         char name[32], buf[4096], err[512];
