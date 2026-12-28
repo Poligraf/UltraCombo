@@ -82,12 +82,13 @@ mkdir "$W/gen"
 cp "$ROOT/src/rec_gen.h" "$ROOT/src/rec_abi.h" "$ROOT/src/adsp_core.h" "$W/gen/"
 
 echo "5/5 the game's code: compile (a minute or two)"
+set --   # the profile's flags, kept apart from CFLAGS: its folder may have spaces in its name
 if [ -n "$PROFILE" ] && [ $HOST = 0 ]; then
     ls "$PROFILE/$ID"/*.gcda >/dev/null || exit 1
-    CFLAGS="$CFLAGS -fprofile-use=$PROFILE/$ID -fprofile-correction -Werror=coverage-mismatch"
+    set -- "-fprofile-use=$PROFILE/$ID" -fprofile-correction -Werror=coverage-mismatch
 fi
 mkdir "$W/obj"; cd "$W/obj"   # gcc finds a function's profile by the object's name and the source's path as given here
-for F in ../gen/*.c; do basename "$F" .c; done | xargs -P "$(nproc)" -I{} "$CC" $CFLAGS -DREC_MODULE -DREC_WINDOW -fPIC -w -fno-strict-aliasing \
+for F in ../gen/*.c; do basename "$F" .c; done | xargs -P "$(nproc)" -I{} "$CC" $CFLAGS "$@" -DREC_MODULE -DREC_WINDOW -fPIC -w -fno-strict-aliasing \
     -fno-stack-protector -fvisibility=hidden -I../gen -c ../gen/{}.c -o {}.o || { echo "compiling failed: send the lines above" >&2; exit 1; }
 "$CC" -shared -nostdlib -s -o "$OUT/$ID-code.so" *.o -lgcc
 cd "$ROOT"

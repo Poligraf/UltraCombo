@@ -30,12 +30,13 @@ C1=$(find "$ROMS" -type f -iname 'kinst.chd' | head -1)
 C2=$(find "$ROMS" -type f -iname 'kinst2.chd' | head -1)
 
 N=0; BAD=0
+PGO=; [ -d "$KIT/pgo" ] && PGO=--profile   # recorded speed profiles, when the kit has them
 game() { # name zip chd set launcher
     if [ -z "$2" ] && [ -z "$3" ]; then echo "$1: no files, left out"; return 1; fi
     if [ -z "$2" ]; then echo "$1: $4.zip is missing, or is not MAME's current \"$4\" set"; BAD=1; return 1; fi
     if [ -z "$3" ]; then echo "$1: $4.chd is missing"; BAD=1; return 1; fi
     echo; echo "== $1: making the game's files (several minutes) =="
-    if sh "$KIT/source/ports/pandory/make_game.sh" "$2" "$3" "$KIT/output" --sdk "$KIT/sdk"; then N=$((N + 1)); return 0; fi
+    if sh "$KIT/source/ports/pandory/make_game.sh" "$2" "$3" "$KIT/output" --sdk "$KIT/sdk" $PGO ${PGO:+"$KIT/pgo"}; then N=$((N + 1)); return 0; fi
     echo "$1 FAILED"; BAD=1; return 1
 }
 DROP=
