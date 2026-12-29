@@ -8,7 +8,15 @@
 #include <stdio.h>
 #include <string.h>
 
-uint8_t ram[RAM_SIZE] __attribute__((aligned(65536)));
+// Page aligned, because mem_window() maps over it. 4 KiB (the page size of x86 and ARMv7) keeps it in the ordinary data segment:
+// 64 KiB made the linker emit a separate 32 MB segment with no file contents, which WSL1 (Windows' older Linux layer) refuses
+// to start ("Exec format error", Killer Instinct in the installer).
+#if defined(__x86_64__) || defined(__i386__) || defined(__arm__)
+#define RAM_ALIGN 4096
+#else
+#define RAM_ALIGN 65536
+#endif
+uint8_t ram[RAM_SIZE] __attribute__((aligned(RAM_ALIGN)));
 uint8_t ram_dirty[RAM_PAGES];
 uint8_t rom[ROM_SIZE];
 hw_t hw = { .p1 = 0xffffffffu, .p2 = 0xffffffffu, .volume = 0xffffffffu, .dsw = 0xffffffffu };

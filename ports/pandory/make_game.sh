@@ -71,9 +71,8 @@ export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 if ! "$P" --version >/dev/null 2>"$W/self.log"; then
     echo "The program that reads the game was built, but this PC's Linux cannot start it: $(tail -1 "$W/self.log")" >&2
     if grep -qi microsoft /proc/version 2>/dev/null && ! grep -qi wsl2 /proc/version 2>/dev/null; then
-        echo "This is WSL1 (Windows' older Linux layer, used when virtualization is switched off). Switch virtualization on in the" >&2
-        echo "PC's BIOS/UEFI (Intel VT-x or AMD SVM / \"SVM Mode\"), restart, and run the installer again: it then uses WSL2," >&2
-        echo "which can run this program. To make the installer start over: wsl --unregister kiwilaser-build" >&2
+        echo "This is WSL1 (Windows' older Linux layer, used when virtualization is switched off). If you can, switch virtualization on" >&2
+        echo "in the PC's BIOS/UEFI (Intel VT-x or AMD SVM), restart, run: wsl --unregister kiwilaser-build  and start the installer again." >&2
     fi
     exit 1
 fi
