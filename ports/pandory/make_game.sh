@@ -66,6 +66,17 @@ echo "2/5 the program for this PC, which reads the game"
 make -s -C "$ROOT" -j "$(nproc)" ultracombo-dist > "$W/make.log" 2>&1 || { tail -20 "$W/make.log" >&2; exit 1; }
 P=$ROOT/ultracombo-dist
 export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+# The program must start here, or every later step fails with a message that says nothing ("Exec format error", seen on
+# Windows with WSL1). Say what is wrong in plain words and stop.
+if ! "$P" --version >/dev/null 2>"$W/self.log"; then
+    echo "The program that reads the game was built, but this PC's Linux cannot start it: $(tail -1 "$W/self.log")" >&2
+    if grep -qi microsoft /proc/version 2>/dev/null && ! grep -qi wsl2 /proc/version 2>/dev/null; then
+        echo "This is WSL1 (Windows' older Linux layer, used when virtualization is switched off). Switch virtualization on in the" >&2
+        echo "PC's BIOS/UEFI (Intel VT-x or AMD SVM / \"SVM Mode\"), restart, and run the installer again: it then uses WSL2," >&2
+        echo "which can run this program. To make the installer start over: wsl --unregister kiwilaser-build" >&2
+    fi
+    exit 1
+fi
 
 echo "3/5 the disk"
 if [ $HOST = 0 ]; then
